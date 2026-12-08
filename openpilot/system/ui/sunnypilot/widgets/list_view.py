@@ -6,9 +6,9 @@ See the LICENSE.md file in the root directory for more details.
 """
 from collections.abc import Callable, Sequence
 
-import pyray as rl
+import raylib_nb as rl
 from openpilot.common.params import Params
-from openpilot.system.ui.lib.application import gui_app, MousePos, FontWeight
+from openpilot.system.ui.lib.application import gui_app, MousePos, FontWeight, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.toggle import ToggleSP
 from openpilot.system.ui.widgets import Widget
@@ -90,8 +90,8 @@ class ButtonActionSP(ButtonAction):
     if value_text:
       value_rect = rl.Rectangle(rect.x, rect.y, rect.width - BUTTON_WIDTH - TEXT_PADDING, rect.height)
       gui_label(value_rect, value_text, font_size=style.ITEM_TEXT_FONT_SIZE, color=self._value_color,
-                font_weight=FontWeight.NORMAL, alignment=rl.GuiTextAlignment.TEXT_ALIGN_LEFT,
-                alignment_vertical=rl.GuiTextAlignmentVertical.TEXT_ALIGN_MIDDLE)
+                font_weight=FontWeight.NORMAL, alignment=TextAlignment.LEFT,
+                alignment_vertical=TextAlignmentVertical.MIDDLE)
 
     pressed = self._pressed
     self._pressed = False
@@ -193,7 +193,7 @@ class MultipleButtonActionSP(MultipleButtonAction):
       button_x = self._rect.x + i * self.button_width
       button_rect = rl.Rectangle(button_x, button_y, self.button_width, style.BUTTON_HEIGHT)
 
-      if rl.check_collision_point_rec(mouse_pos, button_rect):
+      if rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), button_rect):
         # Check if this specific button is enabled
         if self.enabled_buttons is not None and i not in self.enabled_buttons:
           return
@@ -210,7 +210,7 @@ class ListItemSP(ListItem):
   def __init__(self, title: str | Callable[[], str] = "", icon: str | None = None, description: str | Callable[[], str] | None = None,
                description_visible: bool = False, callback: Callable | None = None,
                action_item: ItemAction | None = None, inline: bool = True, title_color: rl.Color = style.ITEM_TEXT_COLOR):
-    ListItem.__init__(self, title, icon, description, description_visible, callback, action_item)
+    ListItem.__init__(self, title, icon, description, description_visible, callback, action_item=action_item)
     self.title_color = title_color
     self.inline = inline
     if not self.inline:
@@ -287,7 +287,8 @@ class ListItemSP(ListItem):
       return
 
     # Don't draw items that are not in parent's viewport
-    if (self._rect.y + self.rect.height) <= self._parent_rect.y or self._rect.y >= (self._parent_rect.y + self._parent_rect.height):
+    if self._parent_rect is not None and ((self._rect.y + self.rect.height) <= self._parent_rect.y or
+                                          self._rect.y >= (self._parent_rect.y + self._parent_rect.height)):
       return
 
     content_x = self._rect.x + style.ITEM_PADDING
@@ -321,7 +322,7 @@ class ListItemSP(ListItem):
         )
         if value_rect.width > 0:
           gui_label(value_rect, value_text, font_size=style.ITEM_TEXT_FONT_SIZE, color=self._right_value_color, font_weight=FontWeight.NORMAL,
-                    alignment=rl.GuiTextAlignment.TEXT_ALIGN_RIGHT, alignment_vertical=rl.GuiTextAlignmentVertical.TEXT_ALIGN_MIDDLE)
+                    alignment=TextAlignment.RIGHT, alignment_vertical=TextAlignmentVertical.MIDDLE)
 
       # Render toggle and handle callback
       if self.action_item.render(left_rect) and self.action_item.enabled:

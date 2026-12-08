@@ -300,7 +300,6 @@ class RadarD:
     self.preap_radar = _preap_radar(CP)
 
     self.current_time = 0.0
-
     self.tracks: dict[int, Track] = {}
     self.kalman_params = KalmanParams(RADAR_DT if self.preap_radar else DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
@@ -326,7 +325,6 @@ class RadarD:
 
   def _update_default(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
-    self.current_time = 1e-9*max(sm.logMonoTime.values())
 
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
       self.v_ego = sm['carState'].vEgo
@@ -445,7 +443,7 @@ class RadarD:
 
 # fuses camera and radar data for best lead detection
 def main() -> None:
-  config_realtime_process(5, Priority.CTRL_LOW)
+  config_realtime_process(6, Priority.CTRL_LOW)
 
   # wait for stats about the car to come in from controls
   cloudlog.info("radard is waiting for CarParams")
@@ -457,7 +455,7 @@ def main() -> None:
   cloudlog.info("radard got CarParamsSP")
 
   # *** setup messaging
-  sm = messaging.SubMaster(['modelV2', 'carState', 'liveTracks'], poll='modelV2')
+  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
   pm = messaging.PubMaster(['radarState'])
 
   RD = RadarD(CP, CP_SP, CP.radarDelay)
@@ -465,9 +463,8 @@ def main() -> None:
   while 1:
     sm.update()
 
-    if sm.updated['modelV2']:
-      RD.update(sm, sm['liveTracks'])
-      RD.publish(pm)
+    RD.update(sm, sm['radarTracks'])
+    RD.publish(pm)
 
 
 if __name__ == "__main__":

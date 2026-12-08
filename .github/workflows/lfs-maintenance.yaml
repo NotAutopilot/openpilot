@@ -1,8 +1,10 @@
 name: Sync comma's LFS
 
+# Mirrors the LFS objects of upstream's tip from comma's HF bucket into sunnypilot's,
+# so lfs.py clients (devices, CI) find every object in one bucket.
 env:
-  LFS_URL: 'https://gitlab.com/sunnypilot/public/sunnypilot-new-lfs.git/info/lfs'
-  LFS_PUSH_URL: 'ssh://git@gitlab.com/sunnypilot/public/sunnypilot-new-lfs.git'
+  UPSTREAM_BUCKET: 'commaai/openpilot-lfs'
+  SUNNYPILOT_BUCKET: 'sunnypilot/sunnypilot-lfs'
 
 on:
   schedule:
@@ -25,61 +27,57 @@ jobs:
     # Skip if PR is in draft mode
     if: (github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) && !github.event.pull_request.head.repo.fork
     steps:
-      - name: Checkout Repository
+      - name: Checkout upstream
         uses: actions/checkout@v4
         with:
           repository: 'commaai/openpilot'
           ref: ${{ inputs.upstream_branch }}
+          lfs: false
 
-      - name: LFS Fetch
+      - name: Install hf-xet
         run: |
-          git lfs fetch
+          python3 -m venv "$RUNNER_TEMP/lfs-venv"
+          "$RUNNER_TEMP/lfs-venv/bin/pip" install -q hf-xet==1.7.0
+          echo "$RUNNER_TEMP/lfs-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Set up Git
+      - name: Fetch from comma's bucket
+        run: OPENPILOT_LFS_BUCKET="$UPSTREAM_BUCKET" ./lfs.py pull --exclude=''
+
+      - name: Upload to sunnypilot's bucket
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          git config --global user.name 'GitHub Action'
-          git config --global user.email 'action@github.com'
+          OPENPILOT_LFS_BUCKET="$SUNNYPILOT_BUCKET" python3 -c "
+          import lfs
+          objects = list(lfs.pointers_for_index())
+          lfs.upload(objects)
+          print(f'{len(objects)} objects present in {lfs.BUCKET}')
+          "
 
-      - name: Set up SSH
-        uses: webfactory/ssh-agent@v0.9.0
+  mirror-git-lfs:
+    # Clients still on git-lfs (devices on an older updater) fetch from the .lfsconfig model repo, which lfs.py never uploads to
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
         with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          lfs: false
 
-      - name: Add GitLab public keys
+      - name: Fetch what the model repo lacks from sunnypilot's bucket
         run: |
-          ssh-keyscan -H gitlab.com >> ~/.ssh/known_hosts
+          python3 -c "
+          import lfs
+          objects = dict(lfs.pointers_for_index().keys())
+          missing = sorted(objects.keys() - lfs.endpoint_objects(objects).keys())
+          lfs.parallel(lfs.download_one, [(oid, objects[oid]) for oid in missing])
+          for oid in missing:
+            print(oid)
+          " > missing.txt
+          echo "$(wc -l < missing.txt) objects missing from the model repo"
 
-      - name: Ensure branch
+      - name: Upload to the model repo
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          if git symbolic-ref -q HEAD >/dev/null; then
-              echo "Already on a branch, proceeding with push"
-            else
-              echo "Detached HEAD state detected, creating temporary branch"
-            git checkout -b temp_branch
-          fi
-
-      - name: Update LFS Config
-        run: |
-          echo '[lfs]' > .lfsconfig
-          echo '    url = ${{ env.LFS_URL }}' >> .lfsconfig
-          echo '    pushurl = ${{ env.LFS_PUSH_URL }}' >> .lfsconfig
-          echo '    locksverify = false' >> .lfsconfig
-
-      - name: Configure LFS transfer settings
-        run: |
-          git config lfs.activitytimeout 300
-          git config lfs.transfer.maxretries 5
-          git config lfs.concurrenttransfers 4
-
-      - name: Push LFS
-        id: sync-and-commit
-        run: |
-          git lfs ls-files -l
-          for attempt in 1 2 3; do
-            echo "Push attempt $attempt..."
-            git lfs push --all origin && exit 0
-            echo "Attempt $attempt failed, retrying in 30s..."
-            sleep 30
-          done
-          echo "All push attempts failed"
-          exit 1
+          git config --global credential.https://huggingface.co.helper '!f() { echo username=hf; echo "password=$HF_TOKEN"; }; f'
+          xargs -r git lfs push --object-id origin < missing.txt

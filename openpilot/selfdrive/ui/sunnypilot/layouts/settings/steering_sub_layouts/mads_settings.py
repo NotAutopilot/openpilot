@@ -5,7 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 from collections.abc import Callable
-import pyray as rl
+import raylib_nb as rl
 
 from opendbc.car.tesla.preap.sp.platform import PREAP_PLATFORM, is_preap_platform
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
@@ -142,7 +142,7 @@ class MadsSettingsLayout(Widget):
     self._update_option_description(self._steering_mode, MADS_STEERING_MODE_OPTIONS, button_index, base_desc)
 
   def _update_toggles(self):
-    self._update_steering_mode_description(self._steering_mode.action_item.get_selected_button())
+    self._update_steering_mode_description(self._steering_mode.action_item.selected_button)
     if self._mads_limited_settings():
       ui_state.params.remove("MadsMainCruiseAllowed")
       ui_state.params.put_bool("MadsUnifiedEngagementMode", True)

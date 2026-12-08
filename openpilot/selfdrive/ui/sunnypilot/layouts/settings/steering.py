@@ -122,7 +122,7 @@ class SteeringLayout(Widget):
   def _update_state(self):
     super()._update_state()
 
-    torque_allowed = ui_state.CP is not None and ui_state.CP.steerControlType != car.CarParams.SteerControlType.angle
+    torque_allowed = ui_state.CP is not None and ui_state.CP.steerControlType == car.CarParams.SteerControlType.torque
     bundle = ui_state.params.get("CarPlatformBundle")
     bundle_platform = bundle.get("platform", "") if isinstance(bundle, dict) else ""
     is_preap = is_preap_ui_platform(bundle_platform, ui_state.CP)
