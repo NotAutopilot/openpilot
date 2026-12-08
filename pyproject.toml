@@ -19,7 +19,6 @@ dependencies = [
   "sounddevice",  # micd + soundd
   "requests",     # many one-off uses
   "tqdm",         # cars (fw_versions.py) on start + many one-off uses
-  "crcmod-plus",  # cars (tesla preap checksums)
 
   # core
   "scons",
