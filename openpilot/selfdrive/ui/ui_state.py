@@ -148,6 +148,10 @@ class UIState(UIStateSP):
   def engaged(self) -> bool:
     return self.started and (self.sm["selfdriveState"].enabled or self.sm["selfdriveStateSP"].mads.enabled)
 
+  @property
+  def started_frame(self) -> int:
+    return self._started_frame
+
   def is_onroad(self) -> bool:
     return self.started
 

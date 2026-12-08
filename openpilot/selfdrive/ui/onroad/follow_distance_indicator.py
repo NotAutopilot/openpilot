@@ -126,8 +126,10 @@ def _draw_car_outline(x: float, y: float, width: float, height: float, color: rl
       rl.draw_line_ex(pts[i], pts[i + 1], thickness, color)
     rl.draw_line_ex(pts[-1], pts[0], thickness, color)
   wheel_r = height * 0.16
+  half = thickness * 0.5
   for wx, wy in _WHEELS:
-    rl.draw_circle_lines(int(x + wx * width), int(y + wy * height), wheel_r, color)
+    center = rl.Vector2(x + wx * width, y + wy * height)
+    rl.draw_ring(center, max(0.0, wheel_r - half), wheel_r + half, 0.0, 360.0, 36, color)
 
 
 def draw_follow_distance_indicator(rect: rl.Rectangle, distance: int) -> None:
