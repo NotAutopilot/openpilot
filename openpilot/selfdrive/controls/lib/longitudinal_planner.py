@@ -73,7 +73,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     LongitudinalPlannerSP.__init__(self, self.CP, CP_SP, self.mpc)
     self.fcw = False
     self.dt = dt
-    self.accel_boost = AccelBoost()
+    self.accel_boost = AccelBoost(dt=dt)
     self.curve_speed = CurveSpeed(dt)
 
     self._is_preap = (CP.brand == "tesla" and CP.carFingerprint == "TESLA_MODEL_S_PREAP"
@@ -187,7 +187,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # distance is close. Above 1.5x the safe obstacle distance, use the full
     # profile for gap closing. Below 1.2x, cap acceleration to follow limits to
     # prevent overshoot → regen → overshoot oscillation. Blend in between.
-    if self._is_preap and self.nap_adaptive_accel and sm['radarState'].leadOne.present:
+    if self._is_preap and self.nap_adaptive_accel and sm['radarState'].leadOne.present and sm['radarState'].leadOne.radar:
       follow_limit = _get_preap_follow_limit(v_ego)
       if follow_limit is not None:
         lead = sm['radarState'].leadOne

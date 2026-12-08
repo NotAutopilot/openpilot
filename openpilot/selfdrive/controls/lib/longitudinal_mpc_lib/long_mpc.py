@@ -296,7 +296,7 @@ class LongitudinalMpc:
       v_lead = radar_lead.vLead
       a_lead = radar_lead.aLeadK
       a_lead_tau = radar_lead.aLeadTau
-      model_prob = radar_lead.modelProb
+      model_prob = getattr(radar_lead, 'modelProb', 0.0)
     else:
       # Fake a fast lead car, so mpc can keep running in the same mode
       x_lead = 50.0
@@ -315,9 +315,9 @@ class LongitudinalMpc:
     # radar only lead traj estimate
     a_radar = a_lead * np.exp(-a_lead_tau * (T_IDXS**2) / 2.)
     radar_xv = self.integrate_lead(x_lead, v_lead, a_radar)
-
-    if model_lead is not None and model_prob > 0.5:
-      a_model = np.interp(T_IDXS, ModelConstants.LEAD_T_IDXS, np.clip(model_lead.a, -10., CLIP_MODEL_LEAD_ACCEL))
+    model_lead_a = getattr(model_lead, 'a', None) if model_lead is not None else None
+    if model_lead_a is not None and len(model_lead_a) == len(ModelConstants.LEAD_T_IDXS) and model_prob > 0.5:
+      a_model = np.interp(T_IDXS, ModelConstants.LEAD_T_IDXS, np.clip(model_lead_a, -10., CLIP_MODEL_LEAD_ACCEL))
       a_lead_traj = np.clip(a_model + (a_lead - a_model[0]) * RADAR_RESIDUAL_W, -10., np.maximum(a_radar, CLIP_MODEL_LEAD_ACCEL))
       lead_xv = self.integrate_lead(x_lead, v_lead, a_lead_traj)
 
@@ -338,8 +338,12 @@ class LongitudinalMpc:
     if t_follow is None:
       t_follow = get_T_FOLLOW(personality)
 
-    lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
-    lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
+    leads_v3 = modelV2.leadsV3 if modelV2 is not None and hasattr(modelV2, 'leadsV3') else ()
+    model_lead_one = leads_v3[0] if len(leads_v3) > 0 else None
+    model_lead_two = leads_v3[1] if len(leads_v3) > 1 else None
+
+    lead_xv_0 = self.process_lead(model_lead_one, radarstate.leadOne)
+    lead_xv_1 = self.process_lead(model_lead_two, radarstate.leadTwo)
 
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance

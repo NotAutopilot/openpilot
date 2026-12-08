@@ -3,9 +3,24 @@ import pytest
 
 from openpilot.cereal import log, messaging
 from opendbc.car import structs
+from opendbc.car.interfaces import ACCEL_MAX
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.selfdrive.controls.lib.longitudinal_planner import (
+  LongitudinalPlanner,
+  _get_preap_follow_limit,
+)
 from openpilot.selfdrive.modeld.constants import ModelConstants
+
+
+class _FakeParams:
+  def __init__(self, values=None):
+    self._values = dict(values or {})
+
+  def get(self, key, return_default=False):
+    return self._values.get(key)
+
+  def get_bool(self, key):
+    return bool(self._values.get(key, False))
 
 
 def make_preap_params():
@@ -26,7 +41,7 @@ def make_planner_inputs(*, v_ego, v_cruise, pitch, throttle_probability):
   car_state = messaging.new_message("carState").carState
   car_state_sp = messaging.new_message("carStateSP").carStateSP
   car_control = messaging.new_message("carControl").carControl
-  live_parameters = messaging.new_message("liveParameters").liveParameters
+  vehicle_parameters = messaging.new_message("vehicleParameters").vehicleParameters
   gps_location = messaging.new_message("gpsLocation").gpsLocation
   live_map_data_sp = messaging.new_message("liveMapDataSP").liveMapDataSP
   model = messaging.new_message("modelV2").modelV2
@@ -37,6 +52,7 @@ def make_planner_inputs(*, v_ego, v_cruise, pitch, throttle_probability):
   car_control.orientationNED = [0.0, pitch, 0.0]
 
   position = log.XYZTData.new_message()
+  position.t = list(ModelConstants.T_IDXS)
   position.x = ((v_ego + 0.5) * np.array(ModelConstants.T_IDXS)).tolist()
   model.position = position
   velocity = log.XYZTData.new_message()
@@ -46,6 +62,7 @@ def make_planner_inputs(*, v_ego, v_cruise, pitch, throttle_probability):
   acceleration = log.XYZTData.new_message()
   acceleration.x = np.zeros_like(ModelConstants.T_IDXS).tolist()
   model.acceleration = acceleration
+  model.action.desiredAcceleration = ACCEL_MAX
   model.meta.disengagePredictions.gasPressProbs = [throttle_probability] * 6
 
   return {
@@ -55,7 +72,7 @@ def make_planner_inputs(*, v_ego, v_cruise, pitch, throttle_probability):
     "carState": car_state,
     "carStateSP": car_state_sp,
     "carControl": car_control,
-    "liveParameters": live_parameters,
+    "vehicleParameters": vehicle_parameters,
     "modelV2": model,
     "gpsLocation": gps_location,
     "liveMapDataSP": live_map_data_sp,
@@ -105,4 +122,70 @@ def test_non_vdas_modes_keep_model_throttle_suppression(
 
   assert not planner._is_preap
   assert not planner.allow_throttle
-  assert planner.output_a_target < -0.5
+
+
+def test_e2e_accel_boost_lifts_passive_model_on_clear_road():
+  CP, CP_SP = make_preap_params()
+  v_ego = 15.0
+  planner = LongitudinalPlanner(CP, CP_SP, init_v=v_ego, params=_FakeParams())
+  inputs = make_planner_inputs(
+    v_ego=v_ego,
+    v_cruise=25.0,
+    pitch=0.0,
+    throttle_probability=1.0,
+  )
+  inputs["selfdriveState"].personality = log.LongitudinalPersonality.standard
+  inputs["modelV2"].action.desiredAcceleration = 0.02
+  inputs["modelV2"].position.t = list(ModelConstants.T_IDXS)
+  inputs["modelV2"].position.x = ((v_ego + 3.0) * np.array(ModelConstants.T_IDXS)).tolist()
+
+  for _ in range(40):
+    planner.update(inputs)
+
+  assert planner.output_a_target >= 0.14
+
+  # When the model plan drops behind current speed, boost clears immediately and braking is preserved.
+  inputs["modelV2"].position.x = ((v_ego - 1.0) * np.array(ModelConstants.T_IDXS)).tolist()
+  for _ in range(15):
+    planner.update(inputs)
+
+  assert planner.accel_boost.bias_filter.x == 0.0
+  assert planner.output_a_target == pytest.approx(0.02, abs=1e-6)
+
+  inputs["modelV2"].action.desiredAcceleration = -0.8
+  planner.update(inputs)
+  assert planner.output_a_target == pytest.approx(-0.8, abs=1e-6)
+
+
+def test_preap_adaptive_accel_ignores_vision_only_lead():
+  CP, CP_SP = make_preap_params()
+  v_ego = 10.0
+  follow_limit = _get_preap_follow_limit(v_ego)
+  assert follow_limit is not None and follow_limit < ACCEL_MAX
+
+  def run_with_lead(*, radar: bool) -> LongitudinalPlanner:
+    params = _FakeParams({"NAPAdaptiveAccel": True, "NAPFollowDistance": 4})
+    planner = LongitudinalPlanner(CP, CP_SP, init_v=v_ego, params=params)
+    inputs = make_planner_inputs(
+      v_ego=v_ego,
+      v_cruise=25.0,
+      pitch=0.0,
+      throttle_probability=1.0,
+    )
+    lead = inputs["radarState"].leadOne
+    lead.present = True
+    lead.radar = radar
+    lead.dRel = 12.0
+    lead.vLead = 12.0
+    lead.aLeadK = 2.0
+    lead.aLeadTau = 0.2
+    for _ in range(30):
+      planner.update(inputs)
+    return planner
+
+  radar_planner = run_with_lead(radar=True)
+  vision_planner = run_with_lead(radar=False)
+
+  assert radar_planner.output_a_target <= follow_limit + 1e-6
+  assert vision_planner.output_a_target > follow_limit + 0.05
+

@@ -88,15 +88,15 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     stockAeb @52;
     stockLkas @98;
     lateralManeuver @99;
-    # NAP events. @98/@99 are comma 0.11.1 (stockLkas, lateralManeuver).
-    pedalCruiseEnabled @100;
-    pedalCruiseDisabled @101;
-    pedalMaxRegen @102;
-    teslaCCEngaged @103;
-    teslaCCDisengaged @104;
-    teslaCCNotArmed @105;
-    pedalNotCalibrated @106;
-    pedalUnavailable @107;
+    # NAP events. @98-@105 are upstream comma/sunnypilot events.
+    pedalCruiseEnabled @106;
+    pedalCruiseDisabled @107;
+    pedalMaxRegen @108;
+    teslaCCEngaged @109;
+    teslaCCDisengaged @110;
+    teslaCCNotArmed @111;
+    pedalNotCalibrated @112;
+    pedalUnavailable @113;
     ldw @53;
     carUnrecognized @54;
     invalidLkasSetting @55;
@@ -580,12 +580,13 @@ struct PandaState @0xa7649e2575e4591e {
   # reserved for forks building alternate experiences.
   controlsAllowedLateral @38 :Bool;
   controlsAllowedLongitudinal @39 :Bool;
-  steeringControlInhibited @40 :Bool;
-  stockCcReengageCounter @41 :UInt8;
-  stockCcReengageConfirmed @42 :Bool;
 
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
+
+  steeringControlInhibited @42 :Bool;
+  stockCcReengageCounter @43 :UInt8;
+  stockCcReengageConfirmed @44 :Bool;
 
   enum FaultStatus {
     none @0;
@@ -1260,8 +1261,8 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   shouldStop @37: Bool;
   allowThrottle @38: Bool;
   allowBrake @39: Bool;
-  napFollowDistance @40 :UInt8;
-  tFollow @41 :Float32;
+  napFollowDistance @41 :UInt8;
+  tFollow @42 :Float32;
 
 
   solverExecutionTime @35 :Float32;

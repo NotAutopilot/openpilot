@@ -13,7 +13,7 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.selfdrive.car.car_specific import CarSpecificEvents
+from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from opendbc.car.tesla.preap.sp.platform import preap_radar_present
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
@@ -439,7 +439,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
       alpha_long=False, is_release_sp=False, docs=False,
     )
 
-    self.cse = CarSpecificEvents(self.CP)
+    self.cse = CarEvents(self.CP)
     self.sp = CarSpecificEventsSP(self.CP, self.CP_SP)
     self.adapter = PreAPCarState(self.CP, self.CP_SP)
     self.adapter.engagement.enableDoublePull = True
@@ -914,13 +914,10 @@ class TestPausePedalOutputContinuity(unittest.TestCase):
       pedal_to_di=lambda pedal: pedal,
       get_pedal_profile_values=lambda: PEDAL_MAX_VALUES,
     )
-    zero = SimpleNamespace(get=lambda _v_ego: 0.0, update=lambda *_a, **_k: None)
     self.enterContext(patch("opendbc.car.tesla.preap.carcontroller.nap_conf", conf))
-    self.enterContext(patch("opendbc.car.tesla.preap.carcontroller.get_zero_torque", lambda: zero))
     self.enterContext(patch("opendbc.car.tesla.preap.virtual_das.nap_conf", conf))
     self.enterContext(patch("opendbc.car.tesla.preap.carstate.nap_conf", conf))
     self.enterContext(patch("opendbc.car.tesla.preap.pedal_feedback.nap_conf", conf))
-    self.enterContext(patch("opendbc.car.tesla.preap.virtual_das.get_zero_torque", lambda: zero))
     CP = structs.CarParams()
     CP.carFingerprint = CAR.TESLA_MODEL_S_PREAP
     CP_SP = structs.CarParamsSP()

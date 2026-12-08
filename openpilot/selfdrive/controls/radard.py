@@ -270,17 +270,18 @@ class LeadTrackAssociation:
     self.incumbent_track_id: int | None = None
 
   def update(self, v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
-             model_v_ego: float) -> dict[str, Any]:
-    if tracks and ready and lead_msg.prob > .5:
+             model_v_ego: float, lead_prob: float | None = None) -> dict[str, Any]:
+    prob = float(lead_msg.prob if lead_prob is None else lead_prob)
+    if tracks and ready and prob > .5:
       track = match_vision_to_track(v_ego, lead_msg, tracks, self.incumbent_track_id)
     else:
       track = None
 
     lead_dict = {'present': False}
     if track is not None:
-      lead_dict = track.get_RadarState(lead_msg.prob)
-    elif ready and lead_msg.prob > .5:
-      lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_msg.prob)
+      lead_dict = track.get_RadarState(prob)
+    elif ready and prob > .5:
+      lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, prob)
 
     if self.low_speed_override:
       low_speed_tracks = [candidate for candidate in tracks.values() if candidate.potential_low_speed_lead(v_ego)]
@@ -384,8 +385,8 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    if sm.updated['liveTracks']:
-      radar_update_time = 1e-9 * sm.logMonoTime['liveTracks']
+    if sm.updated['radarTracks']:
+      radar_update_time = 1e-9 * sm.logMonoTime['radarTracks']
       radar_dt = RADAR_DT
       if self.last_radar_update_time is not None:
         observed_radar_dt = radar_update_time - self.last_radar_update_time
@@ -415,7 +416,7 @@ class RadarD:
       self.tracks.clear()
 
     # *** publish radarState ***
-    # Exclude liveTracks from validity check: it arrives at radar rate (8Hz for
+    # Exclude radarTracks from validity check: it arrives at radar rate (8Hz for
     # Bosch) not the 20Hz SubMaster expects, so all_checks() would mark it stale
     # between radar updates and cascade valid=False through the whole pipeline.
     self.radar_state_valid = sm.all_checks(service_list=['modelV2', 'carState'])
@@ -429,8 +430,18 @@ class RadarD:
       model_v_ego = self.v_ego
     leads_v3 = sm['modelV2'].leadsV3
     if len(leads_v3) > 1:
-      self.radar_state.leadOne = self.lead_one_association.update(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego)
-      self.radar_state.leadTwo = self.lead_two_association.update(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego)
+      for i in range(2):
+        # Asymmetric filter on lead prob to keep lead when uncertain
+        lead_prob = leads_v3[i].prob
+        if lead_prob > self.lead_prob_filters[i].x:
+          self.lead_prob_filters[i].x = lead_prob
+        else:
+          self.lead_prob_filters[i].update(lead_prob)
+
+      self.radar_state.leadOne = self.lead_one_association.update(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego,
+                                                                  lead_prob=self.lead_prob_filters[0].x)
+      self.radar_state.leadTwo = self.lead_two_association.update(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
+                                                                  lead_prob=self.lead_prob_filters[1].x)
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None

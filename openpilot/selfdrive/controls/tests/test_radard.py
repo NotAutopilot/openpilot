@@ -20,7 +20,7 @@ def _cp_sp():
 
 class RadarScenario:
   def __init__(self, v_ego: float = 20.0, *, fingerprint: str = "TESLA_MODEL_S_PREAP", brand: str = "tesla"):
-    services = ["modelV2", "carState", "liveTracks"]
+    services = ["modelV2", "carState", "radarTracks"]
     self.sm = messaging.SubMaster(services, ignore_alive=services, ignore_avg_freq=services)
     self.radar = RadarD(_cp(fingerprint=fingerprint, brand=brand), _cp_sp())
     self.v_ego = v_ego
@@ -37,7 +37,7 @@ class RadarScenario:
       messages.append(self._radar_message(time_s, radar_points))
 
     self.sm.update_msgs(time_s, [message.as_reader() for message in messages])
-    self.radar.update(self.sm, self.sm["liveTracks"])
+    self.radar.update(self.sm, self.sm["radarTracks"])
     self.frame += 1
     return self.radar.radar_state.leadOne
 
@@ -67,9 +67,9 @@ class RadarScenario:
 
   @staticmethod
   def _radar_message(time_s: float, radar_points: list[tuple[int, float, float, float]]):
-    message = messaging.new_message("liveTracks")
+    message = messaging.new_message("radarTracks")
     message.logMonoTime = int(time_s * 1e9)
-    points = message.liveTracks.init("points", len(radar_points))
+    points = message.radarTracks.init("points", len(radar_points))
     for point, (track_id, d_rel, y_rel, v_rel) in zip(points, radar_points, strict=True):
       point.trackId = track_id
       point.dRel = d_rel
@@ -243,3 +243,43 @@ def test_low_speed_override_selects_in_path_stop_without_vision():
   assert lead.radar
   assert lead.radarTrackId == 7
   assert lead.dRel == pytest.approx(10.0)
+
+
+def test_preap_vision_lead_rides_through_brief_prob_drop():
+  scenario = RadarScenario()
+  dt = 0.05
+  t = 1.0
+
+  # Establish vision-only lead with empty radar tracks.
+  lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.9)
+  assert lead.present
+  assert not lead.radar
+  assert lead.modelProb == pytest.approx(0.9)
+
+  # Brief drop to prob=0.2 (3 frames / 0.15 s) stays above 0.5 under RC=0.2s filter.
+  for _ in range(3):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.2)
+    assert lead.present
+    assert not lead.radar
+
+  # Asymmetric filter snaps back immediately when model probability recovers.
+  t += dt
+  lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.9)
+  assert lead.present
+  assert not lead.radar
+  assert lead.modelProb == pytest.approx(0.9)
+
+  # 5 consecutive frames (0.25 s) of uncertain prob=0.35 stay present throughout.
+  for _ in range(5):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.35)
+    assert lead.present
+    assert not lead.radar
+
+  # Sustained prob=0.0 (> 0.6 s) clears the vision lead.
+  for _ in range(13):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.0)
+  assert not lead.present
+

@@ -9,11 +9,9 @@ from opendbc.car.tesla.preap.constants import (
   PEDAL_LONG_K_BP,
   PEDAL_LONG_KI_V,
   PEDAL_LONG_KP_V,
-  VDAS_ACCEL_JERK_MAX,
-  VDAS_DECEL_JERK_MAX,
 )
 from opendbc.car.tesla.preap.nap_conf import PEDAL_MAX_VALUES
-from opendbc.car.tesla.preap.virtual_das import VirtualDAS
+from opendbc.car.tesla.preap.virtual_das import VirtualDAS, coast_di
 from opendbc.car.tesla.preap import virtual_das
 
 from openpilot.common.realtime import DT_CTRL
@@ -22,6 +20,7 @@ from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 
 ACCEL_LIMITS_MPS2 = (-1.5, 0.8)
 PASSTHROUGH_TOLERANCE_MPS2 = 1e-9
+PLANNER_TRACE_JERK_LIMIT_MPS3 = 2.5
 VDAS_DT_S = 0.02
 PEDAL_PLANT_DELAY_S = 0.40
 PEDAL_PLANT_TAU_S = 0.25
@@ -42,8 +41,6 @@ def _make_preap_params():
   params.carFingerprint = "TESLA_MODEL_S_PREAP"
   params.openpilotLongitudinalControl = True
   params.pcmCruise = False
-  params.longitudinalTuning.kpBP = PEDAL_LONG_K_BP
-  params.longitudinalTuning.kpV = PEDAL_LONG_KP_V
   params.longitudinalTuning.kiBP = PEDAL_LONG_K_BP
   params.longitudinalTuning.kiV = PEDAL_LONG_KI_V
   try:
@@ -78,8 +75,8 @@ def _run_continuous_trace(long_control, state, phases):
     planner_jerk_mps3 = (
       (phase.planner_target_end_mps2 - phase_start_target_mps2) / (frame_count * DT_CTRL)
     )
-    assert -VDAS_DECEL_JERK_MAX <= planner_jerk_mps3 <= VDAS_ACCEL_JERK_MAX, (
-      f"planner trace jerk {planner_jerk_mps3:.3f} m/s^3 exceeds VDAS command bounds"
+    assert abs(planner_jerk_mps3) <= PLANNER_TRACE_JERK_LIMIT_MPS3, (
+      f"planner trace jerk {planner_jerk_mps3:.3f} m/s^3 exceeds trace bounds"
     )
 
     for frame_index in range(1, frame_count + 1):
@@ -123,8 +120,8 @@ def _run_continuous_trace_through_pedal(long_control, vdas, state, phases, coast
     planner_jerk_mps3 = (
       (phase.planner_target_end_mps2 - phase_start_target_mps2) / (frame_count * DT_CTRL)
     )
-    assert -VDAS_DECEL_JERK_MAX <= planner_jerk_mps3 <= VDAS_ACCEL_JERK_MAX, (
-      f"planner trace jerk {planner_jerk_mps3:.3f} m/s^3 exceeds VDAS command bounds"
+    assert abs(planner_jerk_mps3) <= PLANNER_TRACE_JERK_LIMIT_MPS3, (
+      f"planner trace jerk {planner_jerk_mps3:.3f} m/s^3 exceeds trace bounds"
     )
 
     for frame_index in range(1, frame_count + 1):
@@ -154,12 +151,13 @@ def _run_continuous_trace_through_pedal(long_control, vdas, state, phases, coast
         )
         applied_pedal_di = delayed_pedal_di.pop(0)
         delayed_pedal_di.append(pedal_di)
+        current_coast_di = coast_di(state.vEgo)
         plant_target_accel_mps2 = (
-          (applied_pedal_di - coast_pedal_di) * PEDAL_PLANT_ACCEL_PER_DI_MPS2
+          (applied_pedal_di - current_coast_di) * PEDAL_PLANT_ACCEL_PER_DI_MPS2
           - road_load_mps2
         )
         state.aEgo += plant_alpha * (plant_target_accel_mps2 - state.aEgo)
-        pedal_samples.append((planner_target_mps2, pedal_di))
+        pedal_samples.append((planner_target_mps2, pedal_di, current_coast_di))
 
       state.vEgo = max(0.0, state.vEgo + state.aEgo * DT_CTRL)
       control_frame += 1
@@ -219,22 +217,21 @@ def test_vdas_receives_route_shaped_planner_target_trace_unchanged():
 
 
 def test_negative_planner_target_reaches_regen_side_of_coast_anchor(monkeypatch):
-  coast_pedal_di = 3.0
-  zero_torque = SimpleNamespace(get=lambda _v_ego: coast_pedal_di)
+  speed_mps = 25.0
+  coast_pedal_di = coast_di(speed_mps)
   controller_conf = SimpleNamespace(get_pedal_profile_values=lambda: PEDAL_MAX_VALUES)
-  monkeypatch.setattr(virtual_das, "get_zero_torque", lambda: zero_torque)
   monkeypatch.setattr(virtual_das, "nap_conf", controller_conf)
 
   long_control = LongControl(*_make_preap_params())
   vdas = VirtualDAS(dt=VDAS_DT_S)
-  state = _make_car_state(speed_mps=25.0)
+  state = _make_car_state(speed_mps=speed_mps)
   phases = (
     _TracePhase(duration_s=0.5, planner_target_end_mps2=0.0, road_load_end_mps2=0.443),
     _TracePhase(duration_s=12.0, planner_target_end_mps2=0.0, road_load_end_mps2=0.443),
-    _TracePhase(duration_s=0.8, planner_target_end_mps2=-0.20, road_load_end_mps2=0.20),
-    _TracePhase(duration_s=1.0, planner_target_end_mps2=-0.20, road_load_end_mps2=0.20),
+    _TracePhase(duration_s=0.8, planner_target_end_mps2=-0.50, road_load_end_mps2=0.20),
+    _TracePhase(duration_s=3.0, planner_target_end_mps2=-0.50, road_load_end_mps2=0.20),
   )
-  vdas.reset(measured_accel=0.0, commanded_accel=0.0, pedal_di_init=coast_pedal_di)
+  vdas.reset(measured_accel=0.0, commanded_accel=0.0)
 
   pedal_samples = _run_continuous_trace_through_pedal(
     long_control,
@@ -246,9 +243,9 @@ def test_negative_planner_target_reaches_regen_side_of_coast_anchor(monkeypatch)
   settled_sample_count = round(SETTLED_REGEN_WINDOW_S / VDAS_DT_S)
   settled_pedal_samples = pedal_samples[-settled_sample_count:]
 
-  assert all(target_mps2 <= -0.15 for target_mps2, _pedal_di in settled_pedal_samples)
-  maximum_settled_pedal_di = max(pedal_di for _target_mps2, pedal_di in settled_pedal_samples)
-  assert maximum_settled_pedal_di <= coast_pedal_di - 0.05, (
-    f"settled negative planner window reached {max(pedal_di for _, pedal_di in settled_pedal_samples):.3f} DI, "
-    + f"without moving meaningfully below the {coast_pedal_di:.3f} DI coast anchor"
+  assert all(target_mps2 <= -0.45 for target_mps2, _pedal_di, _coast in settled_pedal_samples)
+  worst_margin_to_coast = max(pedal_di - sample_coast for _target_mps2, pedal_di, sample_coast in settled_pedal_samples)
+  assert worst_margin_to_coast <= -0.05, (
+    f"settled negative planner window stayed within {worst_margin_to_coast:+.3f} DI of the coast anchor, "
+    + "without moving meaningfully onto the regen side"
   )
