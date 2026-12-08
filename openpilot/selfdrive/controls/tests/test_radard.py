@@ -243,3 +243,43 @@ def test_low_speed_override_selects_in_path_stop_without_vision():
   assert lead.radar
   assert lead.radarTrackId == 7
   assert lead.dRel == pytest.approx(10.0)
+
+
+def test_preap_vision_lead_rides_through_brief_prob_drop():
+  scenario = RadarScenario()
+  dt = 0.05
+  t = 1.0
+
+  # Establish vision-only lead with empty radar tracks.
+  lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.9)
+  assert lead.present
+  assert not lead.radar
+  assert lead.modelProb == pytest.approx(0.9)
+
+  # Brief drop to prob=0.2 (3 frames / 0.15 s) stays above 0.5 under RC=0.2s filter.
+  for _ in range(3):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.2)
+    assert lead.present
+    assert not lead.radar
+
+  # Asymmetric filter snaps back immediately when model probability recovers.
+  t += dt
+  lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.9)
+  assert lead.present
+  assert not lead.radar
+  assert lead.modelProb == pytest.approx(0.9)
+
+  # 5 consecutive frames (0.25 s) of uncertain prob=0.35 stay present throughout.
+  for _ in range(5):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.35)
+    assert lead.present
+    assert not lead.radar
+
+  # Sustained prob=0.0 (> 0.6 s) clears the vision lead.
+  for _ in range(13):
+    t += dt
+    lead = scenario.step(t, vision_d_rel=35.0, radar_points=[], vision_prob=0.0)
+  assert not lead.present
+
