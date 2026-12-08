@@ -329,6 +329,15 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      # Panda's angle-rate anchor stays on the measured wheel until it accepts
+      # an enabled command. Tell the Pre-AP controller before it builds 0x488,
+      # using the same pandaStates sample this loop already trusts.
+      cc = getattr(self.CI, "CC", None)
+      if cc is not None and self.sm.valid['pandaStates'] and hasattr(cc, "set_panda_steer_allowed"):
+        steer_allowed = any(
+          ps.controlsAllowed or ps.controlsAllowedLateral for ps in self.sm['pandaStates']
+        )
+        cc.set_panda_steer_allowed(steer_allowed)
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       can_sends = list(can_sends)
       if self.radar_donor_vin is not None:
