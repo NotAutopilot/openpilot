@@ -493,8 +493,8 @@ class ScriptRunnerController:
 def make_script_runner_widget(title: str, module: str, instructions: str, *,
                               hosted: bool = False, controller: ScriptRunnerController | None = None,
                               **ctrl_kwargs):
-  """Widget wrapping ScriptRunnerController. Imports pyray only when constructed."""
-  import pyray as rl
+  """Widget wrapping ScriptRunnerController. Imports raylib only when constructed."""
+  import raylib_nb as rl
   from openpilot.system.ui.lib.application import gui_app, FontWeight
   from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
   from openpilot.system.ui.widgets import Widget
@@ -656,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     print("ERROR: pedal calibration must run in the existing UI, not a second window")
     return 1
 
-  import pyray as rl
+  import raylib_nb as rl
   from openpilot.system.ui.lib.application import gui_app
 
   # tmux isn't installed on dev hosts, so swallow the FileNotFoundError.

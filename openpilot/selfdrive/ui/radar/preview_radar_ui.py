@@ -17,7 +17,7 @@ from openpilot.selfdrive.ui.radar.bosch_status import BoschRadarStatus, RadarTra
 from openpilot.selfdrive.ui.radar.radar_view import RadarHudOverlay, RadarMonitorDialog, radar_hud_rect
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
-import pyray as rl
+import raylib_nb as rl
 
 
 def _status(label_tracks=True) -> BoschRadarStatus:

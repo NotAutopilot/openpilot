@@ -1,7 +1,7 @@
 """NAP sidebar for sunnypilot. Same groups as nap-dev, native Sunny widgets."""
 from collections.abc import Callable
 
-import pyray as rl
+import raylib_nb as rl
 
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params

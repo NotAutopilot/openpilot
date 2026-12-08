@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.selfdrive.ui.radar.bosch_status import (
   ALIGN_D_MAX,

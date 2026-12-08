@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.selfdrive.ui.radar.radar_view import radar_hud_rect
 from openpilot.selfdrive.ui.ui_state import ui_state
