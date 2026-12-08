@@ -145,7 +145,7 @@ def _run_raw(radar, *, tracked=True, d_rel=30.0, v_rel=0.0, y_rel=0.0):
 
 class RadarHarness:
   def __init__(self, v_ego=20.0):
-    services = ["modelV2", "carState", "liveTracks"]
+    services = ["modelV2", "carState", "radarTracks"]
     self.sm = messaging.SubMaster(services, ignore_alive=services, ignore_avg_freq=services)
     CP, CP_SP = _cp_pair()
     CP_SP.flags |= int(TeslaFlagsSP.PREAP_RADAR_PRESENT)
@@ -161,18 +161,18 @@ class RadarHarness:
       car_state.carState.vEgo = self.v_ego
       messages.append(car_state)
     if points is not None:
-      live = messaging.new_message("liveTracks", valid=True)
-      live.logMonoTime = int(time_s * 1e9)
-      packed = live.liveTracks.init("points", len(points))
+      tracks = messaging.new_message("radarTracks", valid=True)
+      tracks.logMonoTime = int(time_s * 1e9)
+      packed = tracks.radarTracks.init("points", len(points))
       for slot, point in zip(packed, points, strict=True):
         slot.trackId = int(point.trackId)
         slot.dRel = float(point.dRel)
         slot.yRel = float(point.yRel)
         slot.vRel = float(point.vRel)
         slot.measured = bool(point.measured)
-      messages.append(live)
+      messages.append(tracks)
     self.sm.update_msgs(time_s, [message.as_reader() for message in messages])
-    self.radar.update(self.sm, self.sm["liveTracks"])
+    self.radar.update(self.sm, self.sm["radarTracks"])
     self.frame += 1
     return self.radar.radar_state.leadOne
 
@@ -234,7 +234,7 @@ class TestRouteDerivedReplay:
     assert coverage == "retirement_only"
     assert proof["slot_reuse_acceptance"] != "proved_non_inheritance"
 
-    services = ["modelV2", "carState", "liveTracks"]
+    services = ["modelV2", "carState", "radarTracks"]
     sm = messaging.SubMaster(services, ignore_alive=services, ignore_avg_freq=services)
     CP, CP_SP = _cp_pair()
     CP_SP.flags |= int(TeslaFlagsSP.PREAP_RADAR_PRESENT)
@@ -267,10 +267,10 @@ class TestRouteDerivedReplay:
         message.carState.vEgo = event["carState"]["vEgo"]
         messages.append(message)
       elif event["type"] == "radarInterface":
-        message = messaging.new_message("liveTracks", valid=True)
+        message = messaging.new_message("radarTracks", valid=True)
         message.logMonoTime = event["rel_ns"]
         points = event["radarInterface"]["points"]
-        packed = message.liveTracks.init("points", len(points))
+        packed = message.radarTracks.init("points", len(points))
         for dst, src in zip(packed, points, strict=True):
           dst.trackId = src["trackId"]
           dst.dRel = src["dRel"]
@@ -281,7 +281,7 @@ class TestRouteDerivedReplay:
       if not messages:
         continue
       sm.update_msgs(time_s, [message.as_reader() for message in messages])
-      radar.update(sm, sm["liveTracks"])
+      radar.update(sm, sm["radarTracks"])
       if radar.radar_state is None:
         continue
       lead = radar.radar_state.leadOne

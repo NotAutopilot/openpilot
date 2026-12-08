@@ -82,7 +82,7 @@ class UIState(UIStateSP):
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
-        "liveTracks",
+        "radarTracks",
         "can",
       ] + self.sm_services_ext
     )
@@ -315,9 +315,9 @@ class UIState(UIStateSP):
     can_messages = []
     if self.sm.updated.get("can", False):
       can_messages = [(int(c.address), bytes(c.dat), int(c.src)) for c in self.sm["can"]]
-    live_tracks = self.sm["liveTracks"] if self.sm.updated.get("liveTracks", False) else None
-    if can_messages or live_tracks is not None:
-      self.radar_status = self.radar_monitor.update(time.monotonic(), can_messages, live_tracks)
+    radar_tracks = self.sm["radarTracks"] if self.sm.updated.get("radarTracks", False) else None
+    if can_messages or radar_tracks is not None:
+      self.radar_status = self.radar_monitor.update(time.monotonic(), can_messages, radar_tracks)
 
 
 class Device(DeviceSP):
