@@ -30,6 +30,10 @@ from openpilot.system.hardware.fan_controller import FanController
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
 from openpilot.common.version import terms_version, training_version, get_build_metadata, terms_version_sp
+from openpilot.sunnypilot import jetlink_adapter
+
+# jetlink's own shutdown deadline (25 s) plus a margin, so a stuck host cannot keep the comma on
+ACCELERATOR_OFF_WAIT_T = 25.0 + 5.0
 
 ThermalStatus = log.DeviceState.ThermalStatus
 NetworkType = log.DeviceState.NetworkType
@@ -224,6 +228,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   startup_conditions_prev: dict[str, bool] = {}
 
   off_ts: float | None = None
+  jetlink_off_ts: float | None = None
   started_ts: float | None = None
   started_seen = False
   startup_blocked_ts: float | None = None
@@ -404,6 +409,10 @@ def hardware_thread(end_event, hw_queue) -> None:
     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
 
+    accelerator_error = jetlink_adapter.reason()
+    set_offroad_alert_if_changed("Offroad_AcceleratorUnavailable", accelerator_error is not None, extra_text=accelerator_error)
+    startup_conditions["not_waiting_on_jetlink"] = jetlink_off_ts is None
+
     if show_alert:
       msg.deviceState.fanSpeedPercentDesired = 100
 
@@ -467,9 +476,15 @@ def hardware_thread(end_event, hw_queue) -> None:
     statlog.sample("som_power_draw", som_power_draw)
     msg.deviceState.somPowerDrawW = som_power_draw
 
-    # Check if we need to shut down
-    if power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen):
+    # Ask a Jetlink host to power off, then wait until it says go or the deadline passes.
+    # shutdown_step runs every loop: wanted False from boot clears a leftover request.
+    should_shutdown = power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen)
+    if should_shutdown and jetlink_off_ts is None:
       cloudlog.warning(f"shutting device down, offroad since {off_ts}")
+      jetlink_off_ts = time.monotonic()
+    wanted = jetlink_off_ts is not None
+    ready = jetlink_adapter.shutdown_step(wanted, f"comma shutting down, offroad since {off_ts}")
+    if wanted and (ready or time.monotonic() - jetlink_off_ts >= ACCELERATOR_OFF_WAIT_T):
       params.put_bool("DoShutdown", True, block=True)
 
     msg.deviceState.started = started_ts is not None and not offroad_mode
