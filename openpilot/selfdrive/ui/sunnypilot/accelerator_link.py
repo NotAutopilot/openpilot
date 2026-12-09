@@ -43,6 +43,11 @@ def link_status() -> str:
   if link_mode() == "wifi":
     return tr("Jetlink over {}, set over SSH.").format(jetlink.transport if jetlink is not None else "Wi-Fi")
   port = jetlink.port_state if jetlink is not None else None
-  if port == "connected":
+  if port == "connected" and jetlink is not None:
     return f"{tr('Jetlink connected:')} {jetlink.transport}."
   return {"empty": tr("Nothing on the USB port."), "device": tr("A device is on the USB port.")}.get(port, "")
+
+
+def standin_model() -> str | None:
+  """The big model jetlink drives while the pick is still being downloaded or prepared."""
+  return None if ui_state.chestnut_present else getattr(ui_state.jetlink, "standin", None)

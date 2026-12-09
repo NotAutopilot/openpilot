@@ -43,6 +43,8 @@ class ChestnutState(Enum):
   LOADING = "loading"
   ACTIVE = "active"
   FAILED = "failed"
+  # onroad, an off-board accelerator only: loaded and waiting for a window to switch
+  WAITING = "waiting"
 
 
 class UIState(UIStateSP):
@@ -107,6 +109,8 @@ class UIState(UIStateSP):
     self.nav_destination_set: bool = self.params.get("NavDestination") is not None
     self.chestnut_present: bool = False
     self.jetlink = None
+    self._accelerator_state_name: str = "none"
+    self._device_chestnut_present: bool = False
     self.chestnut_compiled: bool = chestnut_compiled()
     self.chestnut_active: bool | None = None
     self.chestnut_loading: bool = False
@@ -171,6 +175,8 @@ class UIState(UIStateSP):
       self._params_thread.start()
 
     self.sm.update(0)
+    self._accelerator_state_name = str(self.sm["modelDataV2SP"].acceleratorState or "none")
+    self._device_chestnut_present = bool(self.sm["deviceState"].chestnutPresent)
     self._update_state()
     self._update_status()
     self._update_chestnut_state()
@@ -246,7 +252,22 @@ class UIState(UIStateSP):
 
       self._started_prev = self.started
 
+  @property
+  def jetlink_view(self):
+    """Jetlink's snapshot when the big-model icon is the link's: no chestnut fitted and something to show."""
+    return self.jetlink if self.jetlink is not None and self.jetlink.shown else None
+
+  def _jetlink_state(self, view) -> ChestnutState:
+    model_seen = self.received_since_started("modelV2")
+    running_big = self.sm.alive["modelV2"] and self.sm["modelV2"].big
+    return ChestnutState(view.icon(self.started, model_seen, running_big, self._accelerator_state_name))
+
   def _update_chestnut_state(self) -> None:
+    if (view := self.jetlink_view) is not None:
+      self.chestnut_present = False
+      self.chestnut_state = self._jetlink_state(view)
+      return
+
     detected = self.sm["deviceState"].chestnutPresent
     if not self.started:
       self.chestnut_present = detected
@@ -294,9 +315,13 @@ class UIState(UIStateSP):
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
-    self.jetlink = jetlink_adapter.status()
+    self.jetlink = None if self._device_chestnut_present else jetlink_adapter.status()
     now = time.monotonic()
     holds_port = jetlink_adapter.link_holds_port()
+    if holds_port and self.params.get_bool("AdbEnabled"):
+      self.params.put_bool("AdbEnabled", False, block=True)
+    if (view := self.jetlink_view) is not None and view.present and self.usb_unknown:
+      self.usb_unknown = False
     if cable_connected():
       self.usb_disconnected_ts = None
       if not self.usb_connected:

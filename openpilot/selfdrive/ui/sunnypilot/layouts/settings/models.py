@@ -23,7 +23,7 @@ from openpilot.system.ui.widgets.toggle import ON_COLOR
 
 from openpilot.system.ui.sunnypilot.lib.styles import style
 from openpilot.system.ui.sunnypilot.lib.utils import NoElideButtonAction, ScrollingButtonAction
-from openpilot.selfdrive.ui.sunnypilot.accelerator_link import LINK_MODE_TITLES, link_mode, link_status, link_toggle_meaningful
+from openpilot.selfdrive.ui.sunnypilot.accelerator_link import LINK_MODE_TITLES, link_mode, link_status, link_toggle_meaningful, standin_model
 from openpilot.sunnypilot.jetlink_adapter import KEYS, MODES, PANEL_MODES
 from openpilot.system.ui.sunnypilot.widgets.list_view import ListItemSP, multiple_button_item_sp, toggle_item_sp, option_item_sp
 from openpilot.system.ui.sunnypilot.widgets.download_status import download_status_item
@@ -197,7 +197,7 @@ class ModelsLayout(Widget):
         segments.append(("|", rl.GRAY, None, None))
       bundle = get_selected_bundle(ui_state.params, source)
       name = bundle.internalName if bundle else default_model_name(source)
-      color = ON_COLOR if (source == carry_source and name == carry_internal) else rl.LIGHTGRAY
+      color = ON_COLOR if ((source == carry_source and name == carry_internal) or (source == "chestnut" and carry_source == "accelerator")) else rl.LIGHTGRAY
       name = "● " + name
       if source == "chestnut":
         if big_state == 'failed':
@@ -220,16 +220,23 @@ class ModelsLayout(Widget):
       item.set_description("")
 
   def _status_note(self) -> str:
-    """The failover story for the Model Status row. One-way big -> small, and the
-    fallback is runner-matched: a Default big can only fall back to the Default
-    small (stock modeld), a custom big has no automatic fallback yet."""
-    if not ui_state.chestnut_present:
+    """The failover story for the Model Status row. A chestnut's is one-way big ->
+    small and runner-matched; Jetlink's goes both ways, all drive."""
+    view = ui_state.jetlink_view
+    accelerator = view is not None
+    if not (ui_state.chestnut_present or accelerator):
       return ""
-    big_bundle = get_selected_bundle(ui_state.params, "chestnut")
-    big_name = big_bundle.internalName if big_bundle else default_model_name("chestnut")
-    big_is_default = big_bundle is None
     fallback_name = default_model_name("qcom")
     state = big_model_state()
+    if accelerator:
+      big_name = view.model or tr("The big model")
+      big_is_default = True
+      if small := get_selected_bundle(ui_state.params, "qcom"):
+        fallback_name = small.internalName
+    else:
+      big_bundle = get_selected_bundle(ui_state.params, "chestnut")
+      big_name = big_bundle.internalName if big_bundle else default_model_name("chestnut")
+      big_is_default = big_bundle is None
     if state == 'failed':
       if big_is_default:
         return tr("Big model unavailable, {} is driving until the next drive.").format(fallback_name)
@@ -238,6 +245,14 @@ class ModelsLayout(Widget):
       if big_is_default:
         return tr("{} drives until the big model is ready.").format(fallback_name)
       return tr("Getting the big model ready.")
+    if state == 'ready':
+      return tr("{} is ready. Disengage fully, then re-engage to switch.").format(big_name)
+    if accelerator and not view.ready:
+      if standin := standin_model():
+        return tr("{} drives until {} is ready.").format(standin, big_name)
+      return tr("{} will drive when Jetlink is ready.").format(big_name)
+    if accelerator:
+      return tr("{} will drive.").format(big_name)
     if big_is_default:
       return tr("{} will drive. If it fails during a drive, {} takes over until the next drive.").format(big_name, fallback_name)
     return tr("{} will drive when the chestnut is ready.").format(big_name)
@@ -385,7 +400,8 @@ class ModelsLayout(Widget):
     for item, item_source in ((self.small_model_item, "qcom"), (self.big_model_item, "chestnut")):
       bundle = get_selected_bundle(ui_state.params, item_source)
       name = bundle.displayName if bundle else default_model_name(item_source)
-      color = ON_COLOR if (item_source == carry_source and name == carry_display) else style.ITEM_TEXT_VALUE_COLOR
+      is_carrying = (item_source == carry_source and name == carry_display) or (item_source == "chestnut" and carry_source == "accelerator")
+      color = ON_COLOR if is_carrying else style.ITEM_TEXT_VALUE_COLOR
       item.action_item.set_value(name, color)
 
     note = self._status_note()

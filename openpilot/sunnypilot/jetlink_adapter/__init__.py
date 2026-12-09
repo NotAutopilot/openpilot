@@ -138,8 +138,10 @@ def _adapter_class():
 
       def action(model_output, prev_action, lat_action_t, long_action_t, v_ego, blendful=None):
         result = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
-        if blendful is not None and v_ego > MIN_LAT_CONTROL_SPEED:
-          result.desiredCurvature += blendful(result.desiredCurvature)
+        if blendful is not None:
+          correction = blendful(result.desiredCurvature)
+          if v_ego > MIN_LAT_CONTROL_SPEED:
+            result.desiredCurvature += correction
         return result
 
       return action
