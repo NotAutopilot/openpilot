@@ -45,3 +45,19 @@ def test_chestnut_cable_yields_the_port(tmp_path, monkeypatch):
 def test_adapter_contract():
   problems = check_adapter(jetlink_adapter)
   assert problems == [], problems
+
+
+def test_qcom_alloc_uses_the_kgsl_iface():
+  class _Iface:
+    def alloc(self, size, flags=0, uncached=False, fill_zeroes=False):
+      return ("buf", flags, uncached, fill_zeroes, size)
+
+    def free(self, mem):
+      self.freed = mem
+
+  dev = type("Dev", (), {"iface": _Iface()})()
+  mem = jetlink_adapter._qcom_gpu_alloc(dev, 32, flags=(1 << 31) | (3 << 26))
+  assert mem[1] == (1 << 31) | (3 << 26)
+  assert mem[4] == 32
+  jetlink_adapter._qcom_gpu_free(dev, mem)
+  assert dev.iface.freed is mem

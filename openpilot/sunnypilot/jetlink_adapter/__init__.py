@@ -284,6 +284,39 @@ HOOK_NAMES = (*_Off.ANSWERS, 'reason')
  extend_catalog, reason) = map(_hook, HOOK_NAMES)
 
 
+def _qcom_gpu_alloc(self, size: int, flags: int = 0, uncached: bool = False, fill_zeroes: bool = False):
+  """jetlink's warp calls QCOMDevice._gpu_alloc. This tinygrad pin allocates on the KGSL iface."""
+  return self.iface.alloc(size, flags=flags, uncached=uncached, fill_zeroes=fill_zeroes)
+
+
+def _qcom_gpu_free(self, mem) -> None:
+  self.iface.free(mem)
+
+
+def _install_qcom_alloc() -> None:
+  """Give this pin's QCOM device the allocator jetlink's coherent warp buffer uses."""
+  try:
+    from tinygrad.runtime.ops_qcom import QCOMDevice
+  except Exception:
+    return
+  if not hasattr(QCOMDevice, "_gpu_alloc"):
+    QCOMDevice._gpu_alloc = _qcom_gpu_alloc
+    QCOMDevice._gpu_free = _qcom_gpu_free
+
+
+def _before_join(fn):
+  def call(*args):
+    _install_qcom_alloc()
+    return fn(*args)
+  call.__name__ = call.__qualname__ = fn.__name__
+  return call
+
+
+# modeld prepares, then attaches. The warp buffer is allocated in that attach.
+prepare = _before_join(prepare)
+attach = _before_join(attach)
+
+
 def default_big_model(chestnut: bool, jetlink) -> str:
   """What an empty big-model slot runs, by name: jetlink's default with no
   chestnut fitted, else the chestnut's model in the tree. `jetlink` is a
