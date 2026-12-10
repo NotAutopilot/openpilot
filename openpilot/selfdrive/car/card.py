@@ -23,6 +23,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_UNSET
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
+from openpilot.selfdrive.car.preap_enable import controls_passive
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
@@ -147,13 +148,13 @@ class Car:
     set_alternative_experience(self.CP, self.CP_SP, self.params)
     set_car_specific_params(self.CP, self.CP_SP, self.params)
 
+    self._engaged_safety_configs = list(self.CP.safetyConfigs)
+    self._nap_enabled = self.params.get_bool("NAPEnabled")
+    self._nap_enabled_live = self._nap_enabled
+    self._apply_controls_flag(self._nap_enabled)
+
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
-    self.CP.passive = not controller_available or self.CP.dashcamOnly
-    if self.CP.passive:
-      safety_config = structs.CarParams.SafetyConfig()
-      safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
-      self.CP.safetyConfigs = [safety_config]
 
     if self.CP.secOcRequired:
       # Copy user key if available
@@ -182,10 +183,7 @@ class Car:
       self.params.put("CarParamsPrevRoute", prev_cp, block=True)
 
     # Write CarParams for controls and radard
-    cp_bytes = self.CP.to_bytes()
-    self.params.put("CarParams", cp_bytes, block=True)
-    self.params.put("CarParamsCache", cp_bytes)
-    self.params.put("CarParamsPersistent", cp_bytes)
+    self._publish_car_params()
 
     # Write CarParamsSP for controls
     # convert to pycapnp representation for caching and logging
@@ -217,6 +215,36 @@ class Car:
 
       self._nap_conf = nap_conf
       self.radar_donor_vin = RadarDonorVinCommissioner(store_donor_vin)
+
+  def _apply_controls_flag(self, nap_enabled: bool) -> None:
+    """NAPEnabled is the controls-allowed flag. Pre-AP can flip it without a reboot."""
+    openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
+    was_passive = self.CP.passive
+    self.CP.passive = controls_passive(
+      self.CP.carFingerprint, nap_enabled, openpilot_enabled, self.CI.CC is not None, self.CP.dashcamOnly,
+    )
+    if self.CP.passive:
+      safety_config = structs.CarParams.SafetyConfig()
+      safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
+      self.CP.safetyConfigs = [safety_config]
+    else:
+      self.CP.safetyConfigs = list(self._engaged_safety_configs)
+    if was_passive and not self.CP.passive:
+      self.initialized_prev = False
+
+  def _publish_car_params(self) -> None:
+    cp_bytes = self.CP.to_bytes()
+    self.params.put("CarParams", cp_bytes, block=True)
+    self.params.put("CarParamsCache", cp_bytes)
+    self.params.put("CarParamsPersistent", cp_bytes)
+
+  def _sync_controls_flag(self) -> None:
+    nap_enabled = self._nap_enabled_live
+    if nap_enabled == self._nap_enabled:
+      return
+    self._nap_enabled = nap_enabled
+    self._apply_controls_flag(nap_enabled)
+    self._publish_car_params()
 
   def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
     """carState update loop, driven by can"""
@@ -371,6 +399,7 @@ class Car:
       self.CC_prev = CC
 
   def step(self):
+    self._sync_controls_flag()
     CS, CS_SP, RD = self.state_update()
 
     self.state_publish(CS, CS_SP, RD)
@@ -388,6 +417,7 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+      self._nap_enabled_live = self.params.get_bool("NAPEnabled")
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()

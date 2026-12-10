@@ -25,7 +25,7 @@ def test_next_drive_brake_mode():
 
 
 def test_rejects_hardware_and_hidden_preap_keys():
-  for key in ("NAPPedalEnabled", "NAPRadarOffset", "NAPForcePreAP", "NAPPedalCalibFactor",
+  for key in ("NAPPedalEnabled", "NAPRadarOffset", "NAPForcePreAP", "NAPEnabled", "NAPPedalCalibFactor",
               "NAPAdaptiveAccel", "NAPBrakeFactor", "NAPScriptRunning", "NAPEpasRiskAccepted"):
     assert not evaluate_param_write(key, 1, PREAP).allow
   for key in ("TeslaCoopSteering", "TeslaMadsScreenButton", "Mads", "MadsMainCruiseAllowed", "MadsUnifiedEngagementMode"):

@@ -17,6 +17,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT, preap_controls_allowed
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
@@ -185,6 +186,8 @@ class SelfdriveD:
       self.events.add(EventName.carUnrecognized, static=True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
+
+    self._nap_controls_flag = self.params.get_bool("NAPEnabled")
 
     self.events_sp = EventsSP()
     self.events_sp_prev = []
@@ -734,6 +737,33 @@ class SelfdriveD:
 
     self.CS_prev = CS
 
+  def _sync_preap_controls_flag(self) -> None:
+    """Follow card's published CarParams after NAPEnabled changes. No reboot."""
+    if self.CP.carFingerprint != PREAP_FINGERPRINT:
+      return
+    nap_enabled = self.params.get_bool("NAPEnabled")
+    if nap_enabled == self._nap_controls_flag:
+      return
+    raw = self.params.get("CarParams")
+    if raw is None:
+      return
+    updated = messaging.log_from_bytes(raw, car.CarParams)
+    allowed = preap_controls_allowed(self.CP.carFingerprint, nap_enabled)
+    if allowed and updated.passive and not updated.dashcamOnly:
+      return
+    if not allowed and not updated.passive:
+      return
+    self.CP.passive = updated.passive
+    self.CP.safetyConfigs = updated.safetyConfigs
+    if updated.passive:
+      self.events.add(EventName.dashcamMode, static=True)
+      self.enabled = False
+      self.active = False
+      self.state_machine.state = State.disabled
+    else:
+      self.events.remove(EventName.dashcamMode, static=True)
+    self._nap_controls_flag = nap_enabled
+
   def params_thread(self, evt):
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
@@ -742,6 +772,7 @@ class SelfdriveD:
       self.personality = self.params.get("LongitudinalPersonality", return_default=True)
 
       self.mads.read_params()
+      self._sync_preap_controls_flag()
       time.sleep(0.1)
 
   def run(self):

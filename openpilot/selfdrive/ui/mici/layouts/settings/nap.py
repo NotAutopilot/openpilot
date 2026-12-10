@@ -10,7 +10,7 @@ from openpilot.common.params import Params
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.big_multi_value_param import BigMultiValueParamToggle
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigToggle
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog, BigInputDialog
 from openpilot.selfdrive.ui.mici.layouts.settings.nap_script import launch_script, open_pedal_wizard
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
@@ -27,17 +27,6 @@ from openpilot.selfdrive.ui.radar.radar_view import RadarMonitorDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 
-def _reboot_dialog() -> None:
-  def confirm():
-    Params().put_bool("DoReboot", True)
-  icon = gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70)
-  gui_app.push_widget(BigConfirmationDialog("slide to\nreboot now", icon, confirm))
-
-
-def _reboot_on_toggle(_):
-  _reboot_dialog()
-
-
 def _hands_on_pause_available() -> bool:
   return ui_state.CP_SP is not None and bool(getattr(ui_state.CP_SP, "madsHandsOnPauseAvailable", False))
 
@@ -48,6 +37,18 @@ def _hands_on_pause_enabled() -> bool:
 
 def _hands_on_level_enabled() -> bool:
   return _hands_on_pause_enabled() and ui_state.params.get_bool("TeslaPreapHandsOnPause")
+
+
+def _reboot_dialog() -> None:
+  def confirm():
+    Params().put_bool("DoReboot", True)
+
+  icon = gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70)
+  gui_app.push_widget(BigConfirmationDialog("slide to\nreboot now", icon, confirm))
+
+
+def _reboot_on_toggle(_):
+  _reboot_dialog()
 
 
 def _confirm_then_flash(slider_title: str, runner_title: str, instructions: str, module: str):
@@ -67,8 +68,7 @@ class RadarSettingsLayoutMici(NavScroller):
     super().__init__()
     self._params = Params()
 
-    radar_enabled = BigParamControl("radar enabled", NAPParamKeys.RADAR_ENABLED,
-                                    toggle_callback=_reboot_on_toggle)
+    radar_enabled = BigParamControl("radar enabled", NAPParamKeys.RADAR_ENABLED)
     radar_enabled.set_enabled(ui_state.is_offroad)
 
     ignore_hw_fail = BigParamControl("ignore radar hardware fail", NAPParamKeys.RADAR_IGNORE_HW_FAIL)
@@ -212,12 +212,17 @@ class NAPLayoutMici(NavScroller):
     # always truthy — and silently leaves destructive actions clickable
     # while onroad.
 
-    # ── Longitudinal control ─────────────────────────
-    pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED,
-                                     toggle_callback=_reboot_on_toggle)
-    pedal_enabled.set_enabled(ui_state.is_offroad)
+    self._enable_nap = BigToggle(
+      "enable nap",
+      "training required",
+      initial_state=self._params.get_bool(NAPParamKeys.ENABLED),
+      toggle_callback=self._on_enable_nap,
+    )
+    self._enable_nap.set_enabled(ui_state.is_offroad)
 
-    adaptive_accel = BigParamControl("adaptive accel limits", NAPParamKeys.ADAPTIVE_ACCEL)
+    # ── Longitudinal control ─────────────────────────
+    pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED)
+    pedal_enabled.set_enabled(ui_state.is_offroad)
 
     # Next drive: frozen into safetyParam at interface init, like BIG TeslaSettings.
     hands_on_pause = BigParamControl("hands-on pause", "TeslaPreapHandsOnPause")
@@ -243,7 +248,6 @@ class NAPLayoutMici(NavScroller):
       values=PEDAL_CAN_BUS_VALUES,
       labels=["bus 0", "bus 2"],
       default_value=2,
-      toggle_callback=_reboot_on_toggle,
     )
     pedal_can_bus.set_enabled(ui_state.is_offroad)
 
@@ -297,8 +301,8 @@ class NAPLayoutMici(NavScroller):
     restore_epas_btn.set_enabled(ui_state.is_offroad)
 
     self._scroller.add_widgets([
+      self._enable_nap,
       pedal_enabled,
-      adaptive_accel,
       hands_on_pause,
       hands_on_level,
       pedal_can_bus,
@@ -311,4 +315,25 @@ class NAPLayoutMici(NavScroller):
       flash_epas_btn,
       restore_epas_btn,
     ])
+
+  def _on_enable_nap(self, checked: bool) -> None:
+    if not checked:
+      self._params.put_bool(NAPParamKeys.ENABLED, False)
+      return
+    self._enable_nap.set_checked(False)
+    if not ui_state.is_offroad():
+      return
+    from openpilot.selfdrive.ui.mici.layouts.settings.nap_training import NapTrainingMici
+    gui_app.push_widget(NapTrainingMici(self._on_nap_training_accepted, self._on_nap_training_declined))
+
+  def _on_nap_training_accepted(self) -> None:
+    self._params.put_bool(NAPParamKeys.ENABLED, True)
+    self._enable_nap.set_checked(True)
+    gui_app.pop_widgets_to(self, instant=True)
+
+  def _on_nap_training_declined(self) -> None:
+    self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
+    self._enable_nap.set_checked(False)
+    gui_app.pop_widgets_to(self, instant=True)
+    self._params.put_bool("DoReboot", True, block=True)
 

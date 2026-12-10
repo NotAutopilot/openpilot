@@ -109,12 +109,21 @@ class NAPLayout(Widget):
     self._radar_items = []
     self._toggle_map = {}
 
+    self._main_items.append(SectionHeader(tr("NAP")))
+    self._enable_item = toggle_item_sp(
+      tr("Enable NAP"),
+      tr("Opens training. Pre-AP cannot brake. NAP stays off until you accept."),
+      initial_state=self._params.get_bool(NAPParamKeys.ENABLED),
+      callback=self._on_enable_nap,
+      enabled=ui_state.is_offroad,
+    )
+    self._toggle_map[NAPParamKeys.ENABLED] = self._enable_item
+    self._main_items.append(self._enable_item)
+
     self._main_items.append(SectionHeader(tr("Longitudinal Control")))
     self._add_toggle(NAPParamKeys.PEDAL_ENABLED, tr("Pedal Interceptor"),
-                     tr("Enable Comma Pedal hardware for direct throttle control. Requires reboot."),
-                     enabled=ui_state.is_offroad, needs_reboot=True)
-    self._add_toggle(NAPParamKeys.ADAPTIVE_ACCEL, tr("Adaptive Accel Limits"),
-                     tr("Reduces acceleration authority when close to a lead car to prevent overshoot."))
+                     tr("Enable Comma Pedal hardware for direct throttle control."),
+                     enabled=ui_state.is_offroad)
     follow_dist = int(self._params.get(NAPParamKeys.FOLLOW_DISTANCE, return_default=True) or 4)
     self._follow_buttons = multiple_button_item_sp(
       title=lambda: tr("Follow Distance"),
@@ -129,7 +138,7 @@ class NAPLayout(Widget):
     self._main_items.append(SectionHeader(tr("Pedal Hardware")))
     self._pedal_bus_buttons = multiple_button_item_sp(
       title=lambda: tr("Pedal CAN Bus"),
-      description=lambda: tr("Select which CAN bus the Comma Pedal is connected to. Requires reboot."),
+      description=lambda: tr("Select which CAN bus the Comma Pedal is connected to."),
       buttons=[lambda: tr("Bus 0"), lambda: tr("Bus 2")],
       button_width=150,
       callback=self._on_pedal_can_bus,
@@ -224,8 +233,8 @@ class NAPLayout(Widget):
   def _build_radar_items(self):
     self._radar_items.append(SectionHeader(tr("Radar")))
     self._add_toggle(NAPParamKeys.RADAR_ENABLED, tr("Radar Enabled"),
-                     tr("Enable the stock Bosch radar for lead car detection. Requires reboot."),
-                     enabled=ui_state.is_offroad, needs_reboot=True, dest=self._radar_items)
+                     tr("Enable the stock Bosch radar for lead car detection."),
+                     enabled=ui_state.is_offroad, dest=self._radar_items)
     self._add_toggle(NAPParamKeys.RADAR_IGNORE_HW_FAIL, tr("Ignore radar hardware fail"),
                      tr("Let's you engage when Bosch raises HWFail even though tracks are still live."),
                      dest=self._radar_items)
@@ -318,11 +327,40 @@ class NAPLayout(Widget):
     )
     self._radar_items.extend([self._tool_calibrate_radar, self._tool_diagnose_radar, self._tool_test_radar])
 
+  def _on_enable_nap(self, state: bool) -> None:
+    if not state:
+      self._params.put_bool(NAPParamKeys.ENABLED, False)
+      return
+    self._enable_item.action_item.set_state(False)
+    if not ui_state.is_offroad():
+      gui_app.push_widget(alert_dialog(tr("Park the car before enabling NAP.")))
+      return
+    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.nap_training import NapTrainingGuide
+    gui_app.push_widget(NapTrainingGuide(self._on_nap_training_accepted, self._on_nap_training_declined))
+
+  def _on_nap_training_accepted(self) -> None:
+    self._params.put_bool(NAPParamKeys.ENABLED, True)
+    self._enable_item.action_item.set_state(True)
+
+  def _on_nap_training_declined(self) -> None:
+    self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
+    self._enable_item.action_item.set_state(False)
+    self._params.put_bool("DoReboot", True, block=True)
+
+  def _show_reboot_modal(self):
+    def confirm_callback(result: int):
+      if result == DialogResult.CONFIRM:
+        self._params.put_bool("DoReboot", True)
+
+    gui_app.push_widget(ConfirmDialog(
+      "<h1>Reboot Required</h1><br><p>This change requires a reboot to take effect.</p>",
+      tr("Reboot"), cancel_text=tr("Ignore"), rich=True, callback=confirm_callback))
+
   def _add_toggle(self, param_key, title, description, enabled: bool | Callable[[], bool] | None = None,
-                  needs_reboot=False, dest=None):
-    def on_toggle(state, k=param_key):
+                  dest=None, needs_reboot: bool = False):
+    def on_toggle(state, k=param_key, reboot=needs_reboot):
       self._params.put_bool(k, state)
-      if needs_reboot:
+      if reboot:
         self._show_reboot_modal()
 
     item = toggle_item_sp(
@@ -343,7 +381,6 @@ class NAPLayout(Widget):
 
   def _on_pedal_can_bus(self, index: int):
     self._params.put(NAPParamKeys.PEDAL_CAN_BUS, PEDAL_CAN_BUS_VALUES[index])
-    self._show_reboot_modal()
 
   def _on_brake_factor(self, index: int):
     self._params.put(NAPParamKeys.BRAKE_FACTOR, BRAKE_FACTOR_PRESETS[index])
@@ -481,14 +518,6 @@ class NAPLayout(Widget):
 
     gui_app.push_widget(ConfirmDialog(tr(instructions[tool]).replace("\n", "<br>"),
                                       tr("Start"), rich=True, callback=callback))
-
-  def _show_reboot_modal(self):
-    def confirm_callback(result: int):
-      if result == DialogResult.CONFIRM:
-        self._params.put_bool("DoReboot", True)
-    gui_app.push_widget(ConfirmDialog(
-      "<h1>Reboot Required</h1><br><p>This change requires a reboot to take effect.</p>",
-      tr("Reboot"), cancel_text=tr("Ignore"), rich=True, callback=confirm_callback))
 
   def _on_emergency_disable(self):
     def confirm_callback(result: int):
