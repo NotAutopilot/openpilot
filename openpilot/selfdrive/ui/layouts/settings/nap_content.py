@@ -22,7 +22,7 @@ DEFAULTS = {
   NAPParamKeys.RADAR_POSITION: 0,
   NAPParamKeys.IBOOSTER_ENABLED: False,
   NAPParamKeys.BRAKE_FACTOR: 1.0,
-  NAPParamKeys.FORCE_PRE_AP: True,
+  NAPParamKeys.FORCE_PRE_AP: False,
 }
 
 # Preset values for float/int params exposed as multiple-button selectors.

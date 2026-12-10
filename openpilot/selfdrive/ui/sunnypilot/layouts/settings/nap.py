@@ -178,10 +178,9 @@ class NAPLayout(Widget):
     self._main_items.append(self._brake_factor_buttons)
 
     self._main_items.append(SectionHeader(tr("Advanced")))
-    self._params.put_bool(NAPParamKeys.FORCE_PRE_AP, True)
     self._add_toggle(NAPParamKeys.FORCE_PRE_AP, tr("Force Pre-AP Mode"),
-                     tr("Force the system to treat this vehicle as a Pre-Autopilot Tesla."),
-                     enabled=False)
+                     tr("Force Pre-AP identification on the next boot when CAN fingerprinting does not recognize the car."),
+                     needs_reboot=True)
 
     self._main_items.append(SectionHeader(tr("Actions")))
     self._backup_epas_btn = button_item_sp(
@@ -509,7 +508,6 @@ class NAPLayout(Widget):
             self._params.put_bool(key, default)
           elif isinstance(default, (int, float, str)):
             self._params.put(key, default)
-        self._params.put_bool(NAPParamKeys.FORCE_PRE_AP, True)
         self._refresh_toggles()
     gui_app.push_widget(ConfirmDialog(
       "<h1>Reset to Defaults</h1><br><p>This will reset all NAP settings. This cannot be undone.</p>",

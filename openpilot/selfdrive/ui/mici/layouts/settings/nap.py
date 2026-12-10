@@ -205,7 +205,6 @@ class NAPLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
     self._params = Params()
-    self._params.put_bool(NAPParamKeys.FORCE_PRE_AP, True)
 
     # set_enabled accepts bool | Callable[[], bool]. Pass methods directly
     # (e.g. ui_state.is_offroad), NOT lambdas-wrapping-methods. The form
@@ -268,9 +267,10 @@ class NAPLayoutMici(NavScroller):
     ibooster_enabled = BigParamControl("ibooster enabled", NAPParamKeys.IBOOSTER_ENABLED)
     ibooster_enabled.set_enabled(False)
 
-    # ── Advanced (locked on) ─────────────────────────
-    force_pre_ap = BigParamControl("force pre-ap mode", NAPParamKeys.FORCE_PRE_AP)
-    force_pre_ap.set_enabled(False)
+    # Manual override when CAN fingerprinting does not recognize the car.
+    force_pre_ap = BigParamControl("force pre-ap mode", NAPParamKeys.FORCE_PRE_AP,
+                                   toggle_callback=_reboot_on_toggle,
+                                   description="use when the car is not recognized")
 
     # ── Actions ──────────────────────────────────────
     backup_epas_btn = BigButton("backup epas", "extract")

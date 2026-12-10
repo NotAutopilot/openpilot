@@ -67,8 +67,9 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
 def startup_get_car(params: Params, can_recv: CanRecvCallable, can_send: CanSendCallable,
                     set_obd_multiplexing: ObdCallback, alpha_long_allowed: bool, is_release: bool,
                     cached_params, init_params_list_sp, is_release_sp: bool):
-  # An explicit environment selection takes precedence over the saved Pre-AP lock.
-  # Without the lock, leave discovery and SKIP_FW_QUERY unchanged.
+  # Manual override when CAN fingerprinting does not recognize a Pre-AP Model S.
+  # An explicit FINGERPRINT environment variable still wins. With the override
+  # off, discovery is the normal firmware query followed by CAN.
   fixed_fingerprint = None
   skip_fw_query = None
   if not os.environ.get("FINGERPRINT") and params.get_bool("NAPForcePreAP"):
