@@ -148,7 +148,8 @@ class Car:
     set_alternative_experience(self.CP, self.CP_SP, self.params)
     set_car_specific_params(self.CP, self.CP_SP, self.params)
 
-    self._engaged_safety_configs = list(self.CP.safetyConfigs)
+    tesla_preap = any(cfg.safetyModel == car.CarParams.SafetyModel.teslaPreap for cfg in self.CP.safetyConfigs)
+    self._other_safety_configs = None
     self._nap_enabled = self.params.get_bool("NAPEnabled")
     self._nap_enabled_live = self._nap_enabled
     self._apply_controls_flag(self._nap_enabled)
@@ -203,7 +204,6 @@ class Car:
 
     self._can_packets: list[CanData] = []
     self.radar_donor_vin = None
-    tesla_preap = any(cfg.safetyModel == car.CarParams.SafetyModel.teslaPreap for cfg in self.CP.safetyConfigs)
     if tesla_preap:
       from opendbc.car.tesla.preap.nap_conf import nap_conf
       from opendbc.car.tesla.preap.radar_donor_vin import RadarDonorVinCommissioner
@@ -219,21 +219,26 @@ class Car:
   def _apply_controls_flag(self, nap_enabled: bool) -> None:
     """NAPEnabled is the controls-allowed flag. Pre-AP can flip it without a reboot."""
     openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
-    was_passive = self.CP.passive
-    self.CP.passive = controls_passive(
+    passive = controls_passive(
       self.CP.carFingerprint, nap_enabled, openpilot_enabled, self.CI.CC is not None, self.CP.dashcamOnly,
     )
-    if self.CP.passive:
-      safety_config = structs.CarParams.SafetyConfig()
-      safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
-      self.CP.safetyConfigs = [safety_config]
-    else:
-      self.CP.safetyConfigs = list(self._engaged_safety_configs)
-    if was_passive and not self.CP.passive:
+    # A list of builders aliases the field and is cleared on replacement. Swap the
+    # two lists within the same message instead of allocating on every transition.
+    if self._other_safety_configs is None:
+      if passive:
+        self._other_safety_configs = self.CP.disown("safetyConfigs")
+        self.CP.init("safetyConfigs", 1)[0].safetyModel = car.CarParams.SafetyModel.noOutput
+    elif passive != self.CP.passive:
+      current = self.CP.disown("safetyConfigs")
+      self.CP.adopt("safetyConfigs", self._other_safety_configs)
+      self._other_safety_configs = current
+    if self.CP.passive and not passive:
       self.initialized_prev = False
+    self.CP.passive = passive
 
   def _publish_car_params(self) -> None:
     cp_bytes = self.CP.to_bytes()
+    self.CP.clear_write_flag()
     self.params.put("CarParams", cp_bytes, block=True)
     self.params.put("CarParamsCache", cp_bytes)
     self.params.put("CarParamsPersistent", cp_bytes)

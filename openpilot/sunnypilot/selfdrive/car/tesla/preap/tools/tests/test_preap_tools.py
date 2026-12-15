@@ -67,16 +67,22 @@ class FakeParams:
     self.store[key] = value
 
 
-def _health_bytes(*, safety_mode=0, safety_param=0, heartbeat_lost=0,
-                  ignition_line=0, ignition_can=0):
+def _health_bytes(*, safety_mode=0, safety_param=0, heartbeat_lost=False,
+                  ignition_line=False, ignition_can=False, spi_errors=0):
   from panda import Panda
   n = len(Panda.HEALTH_STRUCT.unpack(bytes(Panda.HEALTH_STRUCT.size)))
   vals = [0] * n
-  vals[8] = ignition_line
-  vals[9] = ignition_can
-  vals[12] = safety_mode
-  vals[13] = safety_param
-  vals[16] = heartbeat_lost
+  if ignition_line:
+    vals[8] |= Panda.HEALTH_FLAG_IGNITION_LINE
+  if ignition_can:
+    vals[8] |= Panda.HEALTH_FLAG_IGNITION_CAN
+  if heartbeat_lost:
+    vals[8] |= Panda.HEALTH_FLAG_HEARTBEAT_LOST
+  vals[9] = 1  # normal harness, independent of ignition
+  vals[10] = safety_mode
+  vals[11] = safety_param
+  vals[13] = 1024  # alternative experience
+  vals[16] = spi_errors
   return Panda.HEALTH_STRUCT.pack(*vals)
 
 
@@ -110,8 +116,8 @@ class UsbHandle:
 def _usb_panda(handle=None, **handle_kw):
   from panda import Panda
 
-  class UsbPanda:
-    HEALTH_STRUCT = Panda.HEALTH_STRUCT
+  class UsbPanda(Panda):
+    health_version = Panda.HEALTH_PACKET_VERSION
 
     def __init__(self, usb_handle):
       self._handle = usb_handle
@@ -910,6 +916,38 @@ def test_persist_without_bus_does_not_write_can_bus():
 
 
 
+@pytest.mark.parametrize("line,can", [(False, False), (True, False), (False, True)])
+def test_bounded_health_matches_panda_with_spi_errors(line, can):
+  panda = _usb_panda(health=_health_bytes(
+    safety_mode=SAFETY_TESLA_PREAP, safety_param=PREAP_FLAG_PEDAL_CALIBRATION,
+    ignition_line=line, ignition_can=can, spi_errors=1,
+  ))
+  expected = panda.health()
+  transport = DiagnosticTransport(panda=panda)
+  actual = transport.read_health()
+  assert actual == {key: expected[key] for key in actual}
+  assert actual["ignition_line"] is line
+  assert actual["ignition_can"] is can
+  assert actual["heartbeat_lost"] is False
+  transport.require_calibration_health(SAFETY_TESLA_PREAP, PREAP_FLAG_PEDAL_CALIBRATION)
+
+
+def test_calibration_rejects_incompatible_health_packet():
+  panda = _usb_panda()
+  panda.health_version += 1
+  with pytest.raises(TransportError, match="health packet version mismatch"):
+    DiagnosticTransport(panda=panda).read_health()
+
+
+def test_calibration_rejects_wrong_pedal_bus():
+  panda = _usb_panda(health=_health_bytes(
+    safety_mode=SAFETY_TESLA_PREAP, safety_param=PREAP_FLAG_PEDAL_CALIBRATION | PREAP_FLAG_PEDAL_BUS_ZERO,
+  ))
+  with pytest.raises(TransportError, match="unexpected safety mode"):
+    DiagnosticTransport(panda=panda).require_calibration_health(SAFETY_TESLA_PREAP, PREAP_FLAG_PEDAL_CALIBRATION)
+  panda.set_safety_mode.assert_not_called()
+
+
 def test_require_calibration_health_aborts_silent_without_rearm():
   handle = UsbHandle(health=_health_bytes(safety_mode=SAFETY_SILENT))
   panda = _usb_panda(handle)
@@ -924,7 +962,7 @@ def test_require_calibration_health_aborts_watchdog_loss_without_rearm():
   handle = UsbHandle(health=_health_bytes(
     safety_mode=SAFETY_TESLA_PREAP,
     safety_param=PREAP_FLAG_PEDAL_CALIBRATION,
-    heartbeat_lost=1,
+    heartbeat_lost=True,
   ))
   panda = _usb_panda(handle)
   transport = DiagnosticTransport(panda=panda)

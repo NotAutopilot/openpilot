@@ -139,21 +139,22 @@ class DiagnosticTransport:
 
   def read_health(self) -> dict:
     handle = self._usb_handle()
-    health_struct = getattr(type(self.panda), "HEALTH_STRUCT", None)
-    if health_struct is None or not hasattr(health_struct, "size") or not hasattr(health_struct, "unpack"):
-      raise TransportError("panda health failed: missing HEALTH_STRUCT")
     try:
       from panda import Panda
+      # Mirror Panda.health(), but bound the read so it cannot starve the watchdog.
+      if self.panda.health_version != Panda.HEALTH_PACKET_VERSION:
+        raise TransportError("health packet version mismatch")
       dat = handle.controlRead(
-        Panda.REQUEST_IN, 0xd2, 0, 0, health_struct.size, timeout=HEALTH_TIMEOUT_MS,
+        Panda.REQUEST_IN, 0xd2, 0, 0, Panda.HEALTH_STRUCT.size, timeout=HEALTH_TIMEOUT_MS,
       )
-      a = health_struct.unpack(dat)
+      fields = Panda.HEALTH_STRUCT.unpack(dat)
+      flags = fields[8]
       return {
-        "safety_mode": a[12],
-        "safety_param": a[13],
-        "heartbeat_lost": a[16],
-        "ignition_line": a[8],
-        "ignition_can": a[9],
+        "safety_mode": fields[10],
+        "safety_param": fields[11],
+        "heartbeat_lost": bool(flags & Panda.HEALTH_FLAG_HEARTBEAT_LOST),
+        "ignition_line": bool(flags & Panda.HEALTH_FLAG_IGNITION_LINE),
+        "ignition_can": bool(flags & Panda.HEALTH_FLAG_IGNITION_CAN),
       }
     except TransportError:
       raise
