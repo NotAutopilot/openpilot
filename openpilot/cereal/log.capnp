@@ -88,7 +88,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     stockAeb @52;
     stockLkas @98;
     lateralManeuver @99;
-    # NAP events. @98-@105 are upstream comma/sunnypilot events.
+    # Keep @106-@113 stable for existing NAP logs.
     pedalCruiseEnabled @106;
     pedalCruiseDisabled @107;
     pedalMaxRegen @108;
@@ -111,7 +111,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     startupMaster @64;
     startupCruiseCanceled @105;
     fcw @65;
-    sleepWarning @106;
+    sleepWarning @114;
     steerSaturated @66;
     belowEngageSpeed @67;
     noGps @68;

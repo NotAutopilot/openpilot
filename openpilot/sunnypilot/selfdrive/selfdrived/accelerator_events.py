@@ -35,26 +35,30 @@ class AcceleratorEvents:
   def __init__(self):
     # jetlink's tracker, behind the hooks' net; None without jetlink
     self.swap = jetlink_adapter.swap_events(DT_CTRL)
+    self._model_valid = False
 
   @property
   def settling(self) -> bool:
     """Within a second of the big model swapping in or handing back."""
-    return self.swap is not None and self.swap.settling
+    return self._model_valid and self.swap is not None and self.swap.settling
 
   def update(self, sm: messaging.SubMaster, in_control: bool, events: Events, events_sp: EventsSP) -> None:
     """`in_control`: openpilot or MADS is engaged, MADS even while its lateral
     is paused, the rule the adapter's swap gate waits on (Adapter.engaged)."""
     if self.swap is None:
       return
-    fresh = all(sm.seen[s] and sm.alive[s] and sm.valid[s] for s in ('modelV2', 'modelDataV2SP'))
-    # modelV2's own liveness: a late modelDataV2SP is no hand-back. A chestnut
-    # dropping modelV2.big is the native bigModelFailed; its state is none
-    big = sm.alive['modelV2'] and sm.valid['modelV2'] and sm['modelV2'].big
+    # A missing frame is not a handback. Keep the last model identity, but
+    # don't let the swap warmup mask a communication fault during the gap.
+    self._model_valid = sm.seen['modelV2'] and sm.alive['modelV2'] and sm.valid['modelV2']
+    if not self._model_valid:
+      return
+    fresh = sm.seen['modelDataV2SP'] and sm.alive['modelDataV2SP'] and sm.valid['modelDataV2SP']
+    big = sm['modelV2'].big
     state = sm['modelDataV2SP'].acceleratorState or 'none'
     flags = self.swap.update(fresh, big, in_control, state=str(state))
     if flags.offer:
       events_sp.add(EventNameSP.bigModelAvailable)
-    if flags.link_lost:
+    if flags.link_lost and not big:
       events_sp.add(EventNameSP.bigModelLinkLost)
     if flags.no_entry or flags.chime:
       # the native block's chime on the swap waits for the end of the second,

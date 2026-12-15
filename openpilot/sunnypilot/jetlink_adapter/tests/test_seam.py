@@ -16,6 +16,7 @@ MODELD = (
 @pytest.fixture(autouse=True)
 def params_root(tmp_path, monkeypatch):
   monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
+  monkeypatch.delenv("OPENPILOT_PREFIX", raising=False)
   (tmp_path / "d").mkdir()
   # the adapter reads the file, not libparams, and a trailing NUL is not an int
   (tmp_path / "d" / "JetlinkLink").write_bytes(b"0")

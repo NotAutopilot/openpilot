@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from openpilot.cereal import custom, log
+from openpilot.cereal import custom, log, messaging
 from opendbc.can import CANPacker
 from opendbc.car import CanData, structs
 from opendbc.car.car_helpers import interfaces
@@ -11,7 +11,9 @@ import opendbc.car.tesla.preap.nap_conf as nap_conf_mod
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.common.realtime import DT_CTRL
+from openpilot.selfdrive.selfdrived.events import ET, Events
+from openpilot.sunnypilot.selfdrive.selfdrived.accelerator_events import AcceleratorEvents, SWITCHING_TICKS
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
@@ -452,6 +454,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.events = Events()
     self.events_sp = EventsSP()
     self.op_sm = OPStateMachine()
+    self.accelerator = AcceleratorEvents()
     self.cc = structs.CarControl()
     self.cs_prev = self._cs()
     self.chimes_prev = PreAPChimeState()
@@ -492,14 +495,16 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
       cs.buttonEvents = buttons
     return cs
 
-  def _publish(self):
+  def _publish(self, cs=None):
     ret_sp = structs.CarStateSP()
-    self.adapter._publish_mads_intent(ret_sp)
+    self.adapter._publish_mads_intent(ret_sp, cs)
     self.cs_sp = convert_to_capnp(ret_sp)
 
-  def _tick(self, cs):
+  def _tick(self, cs, *, model_sm=None):
     self.events.clear()
     self.events_sp.clear()
+    if model_sm is not None:
+      self.accelerator.update(model_sm, self.sd.enabled or self.mads.enabled, self.events, self.events_sp)
     common = self.cse.update(cs, self.cs_prev, self.cc)
     self.events.add_from_msg(common.to_msg())
     extra_sp = self.sp.update(cs, self.events, self.cs_sp)
@@ -542,9 +547,39 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertTrue(self.mads.enabled)
     self.assertFalse(chimes.long_engage)
 
+  def test_jetlink_loading_requires_fresh_main_after_ready(self):
+    model_sm = messaging.SubMaster(["modelV2", "modelDataV2SP"])
+    model = messaging.new_message("modelV2", valid=True)
+    model.modelV2.big = True
+    status = messaging.new_message("modelDataV2SP", valid=True)
+    status.modelDataV2SP.acceleratorState = "running"
+    frames = [model.as_reader(), status.as_reader()]
+
+    # Release MAIN at tick 11. The producer keeps publishing that request
+    # until another pull, even after the model-ready chime.
+    retry = SWITCHING_TICKS + 2
+    prev = CruiseButtons.IDLE
+    for tick in range(retry + 1):
+      model_sm.update_msgs(1.0 + tick * DT_CTRL, frames if tick % 5 == 0 else [])
+      button = CruiseButtons.MAIN if tick in (10, retry) else CruiseButtons.IDLE
+      buttons = self._pull(button, prev, 1000 + round(tick * DT_CTRL * 1000))
+      prev = button
+      cs = self._cs(buttons=buttons)
+      self._publish(cs)
+      events, events_sp, op_enabled, _ = self._tick(cs, model_sm=model_sm)
+      self.assertEqual(events.has(EventName.bigModelLoading), tick < SWITCHING_TICKS)
+      self.assertEqual(events_sp.has(EventNameSP.bigModelReady), tick == SWITCHING_TICKS)
+      self.assertEqual(events_sp.has(EventNameSP.lkasEnable), button == CruiseButtons.MAIN)
+      if tick == 10:
+        self.assertIn(ET.NO_ENTRY, self.op_sm.current_alert_types)
+      self.assertFalse(self.events_sp.has(EventNameSP.silentLkasEnable))
+      self.assertFalse(op_enabled)
+      self.assertEqual(self.mads.enabled, tick == retry)
+      self.assertEqual(self.mads.active, tick == retry)
+
   def test_double_pull_gas_held_latches_long_and_set_speed(self):
     self._first_pull(gas=True)
-    events, events_sp, op_enabled, chimes = self._second_pull(gas=True)
+    events, _, op_enabled, chimes = self._second_pull(gas=True)
     self.assertTrue(self.adapter.engagement.enableLongControl)
     self.assertFalse(events.has(EventName.pcmEnable))
     self.assertTrue(events.has(EventName.buttonEnable))
