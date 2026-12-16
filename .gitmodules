@@ -1,11 +1,11 @@
 [submodule "panda"]
   path = panda
   url = https://github.com/NotAutopilot/panda.git
-  branch = naponsp-dev-jetlink
+  branch = naponsp-dev
 [submodule "opendbc"]
   path = opendbc_repo
   url = https://github.com/NotAutopilot/opendbc.git
-  branch = naponsp-dev-jetlink
+  branch = naponsp-dev
 [submodule "msgq"]
   path = msgq_repo
   url = https://github.com/sunnypilot/msgq.git

@@ -6,6 +6,7 @@ still construct PREAP. With the override off, the 5-byte frame selects PREAP
 from CAN. An explicit FINGERPRINT environment variable wins over the override.
 """
 from functools import partialmethod
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,6 +15,8 @@ from opendbc.car.structs import CarParams
 from opendbc.car.tesla.preap import nap_conf
 from opendbc.car.tesla.values import CAR
 
+from openpilot.cereal import custom, log
+from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.car.card import Car, startup_get_car
@@ -93,6 +96,27 @@ def test_published_preap_safety_survives_passive_transitions(monkeypatch, enable
       if enabled:
         assert daemon.radar_donor_vin is not None
     assert sizes[-2:] == sizes[2:4]
+
+
+def test_paused_or_stale_panda_revokes_steer_even_with_active_cruise():
+  daemon = Car.__new__(Car)
+  daemon.initialized_prev = True
+  daemon.CI = MagicMock()
+  daemon.CI.apply.return_value = (None, [])
+  daemon.radar_donor_vin = None
+  daemon.pm = MagicMock()
+  daemon.sm = MagicMock()
+  daemon.can_log_mono_time = 0
+  ps = log.PandaState.new_message(safetyModel="teslaPreap", controlsAllowed=True, controlsAllowedLateral=True)
+  daemon.sm.__getitem__.return_value = [ps]
+  cs = car.CarState.new_message(canValid=True)
+  cc = car.CarControl.new_message(latActive=True)
+  cc_sp = custom.CarControlSP.new_message()
+  for fresh, inhibited, expected in ((True, False, True), (True, True, False), (True, False, True), (False, False, False)):
+    ps.steeringControlInhibited = inhibited
+    daemon.sm.all_checks.return_value = fresh
+    daemon.controls_update(cs, cc, cc_sp)
+    daemon.CI.CC.set_panda_steer_allowed.assert_called_with(expected)
 
 
 def test_nap_force_preap_false_does_not_force_unrecognized_can(monkeypatch):

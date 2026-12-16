@@ -56,9 +56,14 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     sunnylinkd.saveParams({"Mads": "0"})
     assert [item[0] for item in self.saved_params] == ["Mads"]
 
-  def test_saveParams_mixed(self):
+  def test_saveParams_mixed(self, monkeypatch):
+    monkeypatch.setattr(sunnylinkd, "params", sunnylinkd.Params())
+    monkeypatch.setattr(sunnylinkd, "generate_capabilities", lambda params: {"tesla_preap": True})
     mixed_params = {
       "GithubUsername": "attacker",
+      "TeslaPreapHandsOnPause": "MQ==",
+      "TeslaPreapHandsOnLevel": "Mw==",
+      "TeslaPreapHandsOnMigrated": "MQ==",
       "SpeedLimitOffset": "10"
     }
 

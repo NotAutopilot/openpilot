@@ -220,12 +220,10 @@ class TestNotEngagedReplacement(OpenpilotTestCase):
     assert "not_engaged" in rule_types, f"{key} missing not_engaged"
 
 
-class TestTeslaPreAPSettings:
+class TestTeslaPreAPSettings(OpenpilotTestCase):
   def test_preap_vehicle_keys_present(self, schema):
     vs = schema["vehicle_settings"]["tesla"]
     keys = {item["key"] for item in vs.get("items", [])}
-    assert "TeslaPreapHandsOnPause" in keys
-    assert "TeslaPreapHandsOnLevel" in keys
     assert "NAPFollowDistance" in keys
     assert "NAPPedalEnabled" in keys
     assert "NAPPedalCanBus" in keys
@@ -249,18 +247,38 @@ class TestTeslaPreAPSettings:
     follow = _find_item(schema, "NAPFollowDistance")
     assert follow is not None
     assert not follow.get("needs_onroad_cycle")
-    for key in ("NAPPedalEnabled", "NAPPedalCanBus", "NAPRadarEnabled", "NAPRadarBehindNosecone",
-                "TeslaPreapHandsOnPause", "TeslaPreapHandsOnLevel"):
+    for key in ("NAPPedalEnabled", "NAPPedalCanBus", "NAPRadarEnabled", "NAPRadarBehindNosecone"):
       item = _find_item(schema, key)
       assert item is not None, key
       assert item.get("needs_onroad_cycle") is True
       assert "offroad_only" in _flatten_rule_types(item.get("enablement"))
     assert _find_item(schema, "NAPRadarOffset") is None
 
-  def test_hands_on_level_is_closed_range(self, schema):
-    level = _find_item(schema, "TeslaPreapHandsOnLevel")
-    assert level is not None
-    assert [opt["value"] for opt in level.get("options", [])] == [1, 2, 3]
+  def test_hands_on_settings_excluded_from_backup_and_restore(self):
+    from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
+
+    manager = BackupManagerSP()
+    manager.params.put_bool("TeslaPreapHandsOnPause", False, block=True)
+    manager.params.put("TeslaPreapHandsOnLevel", 2, block=True)
+    manager.params.put_bool("TeslaPreapHandsOnMigrated", False, block=True)
+    manager.params.put("NAPFollowDistance", 4, block=True)
+    backup = manager._collect_config_data()
+    assert "TeslaPreapHandsOnPause" not in backup
+    assert "TeslaPreapHandsOnLevel" not in backup
+    assert "TeslaPreapHandsOnMigrated" not in backup
+    assert "NAPFollowDistance" in backup
+
+    # Older backups could include both settings. Restore matches keys case-insensitively.
+    manager._apply_config({
+      "TeslaPreapHandsOnPause": "MQ==",
+      "teslapreaphandsonlevel": "Mw==",
+      "TeslaPreapHandsOnMigrated": "MQ==",
+      "NAPFollowDistance": "NQ==",
+    })
+    assert manager.params.get("TeslaPreapHandsOnPause") is False
+    assert manager.params.get("TeslaPreapHandsOnLevel") == 2
+    assert manager.params.get("TeslaPreapHandsOnMigrated") is False
+    assert manager.params.get("NAPFollowDistance") == 5
 
   def test_tools_are_not_schema_keys(self, schema):
     from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import collect_all_keys

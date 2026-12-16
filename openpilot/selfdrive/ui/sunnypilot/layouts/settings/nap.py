@@ -3,11 +3,12 @@ from collections.abc import Callable
 
 import raylib_nb as rl
 
+from opendbc.car.tesla.preap.constants import parse_hands_on_level_param
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS, BRAKE_FACTOR_PRESETS, CALIBRATE_PEDAL_INSTRUCTIONS,
-  DEFAULTS, FLASH_EPAS_INSTRUCTIONS, PEDAL_CAN_BUS_VALUES,
+  DEFAULTS, FLASH_EPAS_INSTRUCTIONS, HANDS_ON_LEVELS, PEDAL_CAN_BUS_VALUES,
   RADAR_OFFSET_MAX, RADAR_OFFSET_MIN, RESTORE_EPAS_INSTRUCTIONS,
   acknowledgments_html, find_preset_index,
   pedal_calibration_entry_block_reason, pedal_calibration_entry_enabled,
@@ -101,8 +102,9 @@ class NAPLayout(Widget):
     self._build_items()
     self._scroller = Scroller(self._main_items, line_separator=True, spacing=0)
     self._radar_scroller = Scroller(self._radar_items, line_separator=True, spacing=0)
-    self._radar_back_btn = Button(tr("Back"), click_callback=self._close_radar)
-    self._radar_back_btn.set_rect(rl.Rectangle(0, 0, 220, 90))
+    self._development_scroller = Scroller(self._development_items, line_separator=True, spacing=0)
+    self._back_btn = Button(tr("Back"), click_callback=self._close_subpage)
+    self._back_btn.set_rect(rl.Rectangle(0, 0, 220, 90))
 
   def _build_items(self):
     self._main_items = []
@@ -229,6 +231,56 @@ class NAPLayout(Widget):
 
     self._main_items.append(SectionHeader(tr("Acknowledgments")))
     self._main_items.append(CreditsBlock(acknowledgments_html()))
+
+    development = button_item_sp(
+      tr("Development Settings"), tr("Open"), callback=self._open_development, enabled=self._development_enabled,
+    )
+    development.set_visible(self._development_available)
+    self._main_items.append(development)
+    self._hands_on_pause = toggle_item_sp(
+      tr("Hands-On Pause"),
+      tr("Taking over pauses steering but keeps active cruise on. Steering can resume one second after release. Applies next drive."),
+      param="TeslaPreapHandsOnPause", enabled=self._development_enabled,
+    )
+    self._hands_on_level = multiple_button_item_sp(
+      title=tr("Hands-On Level"),
+      description=tr("Level 2 pauses steering sooner. Level 3 requires a stronger input. Applies next drive."),
+      buttons=[str(level) for level in HANDS_ON_LEVELS], inline=True, button_width=160,
+      callback=self._on_hands_on_level,
+    )
+    self._hands_on_level.action_item.set_enabled(
+      lambda: self._development_enabled() and self._hands_on_pause.action_item.get_state(),
+    )
+    self._development_items = [SectionHeader(tr("Development Settings")), self._hands_on_pause, self._hands_on_level]
+
+  @staticmethod
+  def _development_available() -> bool:
+    return ui_state.CP_SP is not None and ui_state.CP_SP.madsHandsOnPauseAvailable
+
+  def _development_enabled(self) -> bool:
+    return ui_state.is_offroad() and self._development_available()
+
+  def _open_development(self):
+    if not self._development_enabled():
+      return
+
+    def on_confirm(result: DialogResult):
+      if result != DialogResult.CONFIRM or not self._development_enabled():
+        return
+      self._hands_on_pause.action_item.set_state(self._params.get_bool("TeslaPreapHandsOnPause"))
+      level = parse_hands_on_level_param(self._params.get("TeslaPreapHandsOnLevel"))
+      self._hands_on_level.action_item.set_selected_button(HANDS_ON_LEVELS.index(level))
+      self._page = "development"
+      self._development_scroller.show_event()
+
+    gui_app.push_widget(ConfirmDialog(
+      tr("For development only. These experimental features are not for use on public roads."),
+      tr("Continue"), callback=on_confirm,
+    ))
+
+  def _on_hands_on_level(self, index: int):
+    if self._page == "development" and self._hands_on_level.action_item.enabled:
+      self._params.put("TeslaPreapHandsOnLevel", HANDS_ON_LEVELS[index])
 
   def _build_radar_items(self):
     self._radar_items.append(SectionHeader(tr("Radar")))
@@ -419,7 +471,7 @@ class NAPLayout(Widget):
     self._page = "radar"
     self._radar_scroller.show_event()
 
-  def _close_radar(self):
+  def _close_subpage(self):
     self._page = "main"
     self._scroller.show_event()
 
@@ -544,20 +596,20 @@ class NAPLayout(Widget):
 
   def _update_state(self):
     super()._update_state()
+    if self._page == "development" and not self._development_enabled():
+      self._close_subpage()
     if self._page == "main":
       self._refresh_follow_distance()
 
   def _render(self, rect):
-    if self._page == "radar":
-      self._radar_back_btn.set_position(rect.x, rect.y + 10)
-      self._radar_back_btn.render()
-      content = rl.Rectangle(
-        rect.x, rect.y + self._radar_back_btn.rect.height + 20,
-        rect.width, rect.height - self._radar_back_btn.rect.height - 20,
-      )
-      self._radar_scroller.render(content)
-    else:
+    if self._page == "main":
       self._scroller.render(rect)
+      return
+    scroller = self._radar_scroller if self._page == "radar" else self._development_scroller
+    self._back_btn.set_position(rect.x, rect.y + 10)
+    self._back_btn.render()
+    top = self._back_btn.rect.height + 20
+    scroller.render(rl.Rectangle(rect.x, rect.y + top, rect.width, rect.height - top))
 
   def show_event(self):
     self._page = "main"

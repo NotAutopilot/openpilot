@@ -1,10 +1,4 @@
-"""NAP settings panel for the comma 4 / mici UI tree.
-
-Mirrors selfdrive/ui/layouts/settings/nap.py for the BigButton/NavScroller
-vocabulary used on the comma 4. Phase 1 stub: three controls (pedal
-interceptor toggle, radar enabled toggle, flash EPAS button).
-Subsequent phases add the rest.
-"""
+"""NAP settings panel for the comma 4 / mici UI tree."""
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
 from openpilot.system.ui.lib.application import gui_app
@@ -16,6 +10,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.nap_script import launch_scrip
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS,
   FLASH_EPAS_INSTRUCTIONS,
+  HANDS_ON_LEVELS,
   PEDAL_CAN_BUS_VALUES,
   RADAR_OFFSET_MAX,
   RADAR_OFFSET_MIN,
@@ -37,6 +32,45 @@ def _hands_on_pause_enabled() -> bool:
 
 def _hands_on_level_enabled() -> bool:
   return _hands_on_pause_enabled() and ui_state.params.get_bool("TeslaPreapHandsOnPause")
+
+
+class DevelopmentSettingsLayoutMici(NavScroller):
+  def __init__(self):
+    super().__init__()
+    hands_on_pause = BigParamControl("hands-on pause", "TeslaPreapHandsOnPause")
+    hands_on_pause.set_value("next drive")
+    hands_on_pause.set_enabled(_hands_on_pause_enabled)
+    hands_on_level = BigMultiValueParamToggle(
+      "hands-on level",
+      "TeslaPreapHandsOnLevel",
+      values=HANDS_ON_LEVELS,
+      labels=[str(level) for level in HANDS_ON_LEVELS],
+      default_value=2,
+    )
+    hands_on_level.set_enabled(_hands_on_level_enabled)
+    self._scroller.add_widgets([hands_on_pause, hands_on_level])
+
+  def _update_state(self):
+    if self.enabled and not _hands_on_pause_enabled():
+      self.dismiss()
+    super()._update_state()
+
+
+def _open_development_settings() -> None:
+  if not _hands_on_pause_enabled():
+    return
+
+  def confirm() -> None:
+    # The level control can repair a stale value on construction. Only create it after confirmation.
+    if _hands_on_pause_enabled():
+      gui_app.push_widget(DevelopmentSettingsLayoutMici())
+
+  arrow = gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 55)
+  warning = BigConfirmationDialog("development only\nnot for road use\nslide to open", arrow, confirm, red=True)
+  # Keep each line inside the 306 px beside the slider handle.
+  warning._slider._label.set_font_size(32)
+  warning._slider._label.set_line_height(1.1)
+  gui_app.push_widget(warning)
 
 
 def _reboot_dialog() -> None:
@@ -224,19 +258,6 @@ class NAPLayoutMici(NavScroller):
     pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED)
     pedal_enabled.set_enabled(ui_state.is_offroad)
 
-    # Next drive: frozen into safetyParam at interface init, like BIG TeslaSettings.
-    hands_on_pause = BigParamControl("hands-on pause", "TeslaPreapHandsOnPause")
-    hands_on_pause.set_visible(_hands_on_pause_available)
-    hands_on_pause.set_enabled(_hands_on_pause_enabled)
-    hands_on_level = BigMultiValueParamToggle(
-      "hands-on level",
-      "TeslaPreapHandsOnLevel",
-      values=[1, 2, 3],
-      labels=["1", "2", "3"],
-      default_value=2,
-    )
-    hands_on_level.set_visible(_hands_on_pause_available)
-    hands_on_level.set_enabled(_hands_on_level_enabled)
     # ── Pedal hardware ───────────────────────────────
     # default_value=2 matches NAPPedalCanBus declared default in params_keys.h
     # and the runtime fallback ("any nonzero is bus 2"). If the param is set
@@ -300,11 +321,14 @@ class NAPLayoutMici(NavScroller):
       ))
     restore_epas_btn.set_enabled(ui_state.is_offroad)
 
+    development_btn = BigButton("development settings", "open")
+    development_btn.set_visible(_hands_on_pause_available)
+    development_btn.set_enabled(_hands_on_pause_enabled)
+    development_btn.set_click_callback(_open_development_settings)
+
     self._scroller.add_widgets([
       self._enable_nap,
       pedal_enabled,
-      hands_on_pause,
-      hands_on_level,
       pedal_can_bus,
       pedal_calib_status,
       calibrate_pedal_btn,
@@ -314,6 +338,7 @@ class NAPLayoutMici(NavScroller):
       backup_epas_btn,
       flash_epas_btn,
       restore_epas_btn,
+      development_btn,
     ])
 
   def _on_enable_nap(self, checked: bool) -> None:

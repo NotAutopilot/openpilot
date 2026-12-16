@@ -14,12 +14,12 @@ EventName = log.OnroadEvent.EventName
 EventNameSP = custom.OnroadEventSP.EventName
 
 
-def _publish(params, *, passive, fingerprint=PREAP_FINGERPRINT, dashcam_only=False, model=None):
+def _publish(params, *, passive, fingerprint=PREAP_FINGERPRINT, dashcam_only=False, model=None, safety_param=3):
   cp = car.CarParams.new_message(brand="tesla", carFingerprint=fingerprint, passive=passive, dashcamOnly=dashcam_only,
                                  openpilotLongitudinalControl=True, pcmCruise=False)
   config = cp.init("safetyConfigs", 1)[0]
   config.safetyModel = model if model is not None else (SafetyModel.noOutput if passive else SafetyModel.teslaPreap)
-  config.safetyParam = 0 if passive else 3
+  config.safetyParam = 0 if passive else safety_param
   params.put("CarParams", cp.to_bytes(), block=True)
 
 
@@ -71,6 +71,16 @@ def test_preap_rejects_incompatible_active_params(start_selfdrived, invalid):
   sd.step()
   assert sd.CP.passive and sd.events.has(EventName.dashcamMode)
   assert sd.CP.safetyConfigs[0].safetyModel == SafetyModel.noOutput
+
+
+def test_preap_active_snapshot_restores_hands_on_threshold_after_training(start_selfdrived):
+  sd = start_selfdrived(passive=True)
+  sd.params.put_bool("NAPEnabled", True, block=True)
+  _publish(sd.params, passive=False, safety_param=8 | (3 << 8))
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert not sd.CP.passive
+  assert sd.mads._hands_on_disengage_level == 3
 
 
 def test_preap_requires_training_and_openpilot_toggle(start_selfdrived):

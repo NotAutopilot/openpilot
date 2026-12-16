@@ -68,6 +68,15 @@ def _migrate_car_platform_bundle(_params):
   cloudlog.info(f"params_migration: CarPlatformBundle migrated {old_platform!r} -> {new_platform!r}")
 
 
+def _migrate_preap_hands_on(params):
+  # An old Vehicle toggle or cloud backup is not consent to a development feature.
+  if not params.get_bool("TeslaPreapHandsOnMigrated"):
+    params.put_bool("TeslaPreapHandsOnPause", False, block=True)
+    params.put_bool("TeslaPreapHandsOnMigrated", True, block=True)
+  if params.get("TeslaPreapHandsOnLevel") == 1:
+    params.put("TeslaPreapHandsOnLevel", 2, block=True)
+
+
 def _migrate_tesla_mads_screen_button(_params):
   # TeslaMadsScreenButton defaults to Off for fresh installs, but the screen button was previously always
   # active on Teslas with a vehicle bus. Seed existing Tesla installs with 3-finger to preserve that.
@@ -153,6 +162,7 @@ def run_migration(_params):
 
   # seed TeslaMadsScreenButton for existing Tesla installs
   _migrate_tesla_mads_screen_button(_params)
+  _migrate_preap_hands_on(_params)
 
   # seed the chestnut model slot from the pre-split single slot
   _migrate_model_bundle_slots(_params)

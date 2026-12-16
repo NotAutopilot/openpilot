@@ -2335,63 +2335,6 @@
           ]
         },
         {
-          "key": "TeslaPreapHandsOnPause",
-          "widget": "toggle",
-          "needs_onroad_cycle": true,
-          "title": "Hands-On Pause",
-          "description": "Off: steering takeover disengages. On: pause steering, not active cruise. Steering resumes 1 second after release; canceled cruise stays off. Applies on the next drive.",
-          "visibility": [
-            {
-              "type": "capability",
-              "field": "tesla_preap",
-              "equals": true
-            }
-          ],
-          "enablement": [
-            {
-              "type": "offroad_only"
-            }
-          ]
-        },
-        {
-          "key": "TeslaPreapHandsOnLevel",
-          "widget": "multiple_button",
-          "needs_onroad_cycle": true,
-          "title": "Hands-On Level",
-          "description": "Which EPAS hands-on level pauses steering. 1 is lightest, 3 is heaviest. Default 2. Applies on the next drive.",
-          "options": [
-            {
-              "value": 1,
-              "label": "1"
-            },
-            {
-              "value": 2,
-              "label": "2"
-            },
-            {
-              "value": 3,
-              "label": "3"
-            }
-          ],
-          "visibility": [
-            {
-              "type": "capability",
-              "field": "tesla_preap",
-              "equals": true
-            }
-          ],
-          "enablement": [
-            {
-              "type": "offroad_only"
-            },
-            {
-              "type": "param",
-              "key": "TeslaPreapHandsOnPause",
-              "equals": true
-            }
-          ]
-        },
-        {
           "key": "TeslaMadsScreenButton",
           "widget": "multiple_button",
           "title": "MADS Screen Activation",

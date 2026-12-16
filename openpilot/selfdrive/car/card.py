@@ -367,9 +367,12 @@ class Car:
       # an enabled command. Tell the Pre-AP controller before it builds 0x488,
       # using the same pandaStates sample this loop already trusts.
       cc = getattr(self.CI, "CC", None)
-      if cc is not None and self.sm.valid['pandaStates'] and hasattr(cc, "set_panda_steer_allowed"):
-        steer_allowed = any(
-          ps.controlsAllowed or ps.controlsAllowedLateral for ps in self.sm['pandaStates']
+      if hasattr(cc, "set_panda_steer_allowed"):
+        # A hands-on pause keeps pedal cruise allowed. It is not a steering grant.
+        pandas = self.sm['pandaStates']
+        steer_allowed = self.sm.all_checks(['pandaStates']) and bool(pandas) and (
+          pandas[0].safetyModel == car.CarParams.SafetyModel.teslaPreap and
+          (pandas[0].controlsAllowed or pandas[0].controlsAllowedLateral) and not pandas[0].steeringControlInhibited
         )
         cc.set_panda_steer_allowed(steer_allowed)
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)

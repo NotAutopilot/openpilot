@@ -251,8 +251,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"TeslaPreapHandsOnPause", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"TeslaPreapHandsOnLevel", {PERSISTENT | BACKUP, INT, "2"}},
+    {"TeslaPreapHandsOnPause", {PERSISTENT, BOOL, "0"}},
+    {"TeslaPreapHandsOnLevel", {PERSISTENT, INT, "2"}},
+    {"TeslaPreapHandsOnMigrated", {PERSISTENT, BOOL, "0"}},
     {"TeslaMadsScreenButton", {PERSISTENT | BACKUP, INT, "0"}},
 
     // Pre-AP Tesla (NAP) retained keys. Shared sunnypilot leaves NAPForcePreAP

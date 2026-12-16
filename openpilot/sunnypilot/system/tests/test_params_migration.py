@@ -8,7 +8,23 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.system.params_migration import TORQUE_CONTROL_TUNE_MIGRATION_VERSION, _migrate_model_bundle_slots, \
-  _migrate_torque_control_tune
+  _migrate_preap_hands_on, _migrate_torque_control_tune
+
+
+class TestHandsOnMigration(OpenpilotTestCase):
+  def test_existing_toggle_requires_local_opt_in_once(self):
+    params = Params()
+    params.put_bool("TeslaPreapHandsOnPause", True, block=True)
+    params.put("TeslaPreapHandsOnLevel", 1, block=True)
+    _migrate_preap_hands_on(params)
+    assert not params.get_bool("TeslaPreapHandsOnPause")
+    assert params.get("TeslaPreapHandsOnLevel") == 2
+
+    params.put_bool("TeslaPreapHandsOnPause", True, block=True)
+    params.put("TeslaPreapHandsOnLevel", 3, block=True)
+    _migrate_preap_hands_on(params)
+    assert params.get_bool("TeslaPreapHandsOnPause")
+    assert params.get("TeslaPreapHandsOnLevel") == 3
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):

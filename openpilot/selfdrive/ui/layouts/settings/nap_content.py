@@ -24,11 +24,14 @@ DEFAULTS = {
   NAPParamKeys.BRAKE_FACTOR: 1.0,
   NAPParamKeys.FORCE_PRE_AP: False,
   NAPParamKeys.ENABLED: False,
+  "TeslaPreapHandsOnPause": False,
+  "TeslaPreapHandsOnLevel": 2,
 }
 
 # Preset values for float/int params exposed as multiple-button selectors.
 BRAKE_FACTOR_PRESETS = [0.5, 1.0, 1.5, 2.0]
 PEDAL_CAN_BUS_VALUES = [0, 2]
+HANDS_ON_LEVELS = [2, 3]
 
 # Follow distance is a 1..7 enum; values match the tap-spoof step on the stalk.
 FOLLOW_DISTANCE_MIN = 1

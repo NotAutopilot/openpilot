@@ -445,7 +445,48 @@ class TestPreAPHandsOnPause(unittest.TestCase):
     self.assertTrue(sd.events_sp.has(EventNameSP.lkasDisable))
     self.assertEqual(mads.state_machine.state, State.disabled)
 
-  def test_level_one_pauses_at_hands_one(self):
+  def test_panda_inhibit_blocks_same_frame_pull_without_queuing_resume(self):
+    mads, sd = make_mads()
+    _disengage(mads)
+    cs = FakeCS()
+    _step_mads(mads, sd, cs, inhibited=True, enable=True)
+    self.assertEqual(mads.state_machine.state, State.disabled)
+    self.assertFalse(sd.events_sp.has(EventNameSP.lkasEnable))
+    _step_mads(mads, sd, cs, inhibited=False)
+    self.assertEqual(mads.state_machine.state, State.disabled)
+
+  def test_long_enable_cannot_resume_steering_during_pause(self):
+    mads, sd = make_mads()
+    _step_mads(mads, sd, FakeCS(hands_on_level=2), inhibited=True)
+    self.assertEqual(mads.state_machine.state, State.paused)
+    sd.events.clear()
+    sd.events_sp.clear()
+    sd.events.add(EventName.buttonEnable)
+    sd.enabled = True
+    mads.update(FakeCS())
+    self.assertTrue(sd.events.has(EventName.buttonEnable))
+    self.assertEqual(mads.state_machine.state, State.paused)
+    self.assertFalse(mads.active)
+
+  def test_recovery_requires_fresh_permission_but_not_before_first_pull(self):
+    from unittest.mock import patch
+    mads, sd = make_mads()
+    _disengage(mads)
+    with patch("openpilot.sunnypilot.mads.mads._mono_us", return_value=0) as clock:
+      _step_mads(mads, sd, FakeCS(hands_on_level=2), allowed=False)
+      _step_mads(mads, sd, FakeCS(), allowed=False)
+      clock.return_value = HANDS_ON_RESUME_US
+      _step_mads(mads, sd, FakeCS(hands_on_level=1), allowed=False, enable=True)
+      self.assertTrue(mads.active)
+      _step_mads(mads, sd, FakeCS(hands_on_level=2), allowed=False, inhibited=True)
+      _step_mads(mads, sd, FakeCS(), allowed=False)
+      clock.return_value += HANDS_ON_RESUME_US
+      _step_mads(mads, sd, FakeCS(), allowed=False)
+      self.assertEqual(mads.state_machine.state, State.paused)
+      _step_mads(mads, sd, FakeCS(), allowed=True)
+      self.assertTrue(mads.active)
+
+  def test_legacy_snapshot_still_matches_panda_at_hands_one(self):
     mads, sd = make_mads(safety_param=8 | (1 << 8))
     sd.sm = FakeSM([_panda(False)])
     mads.update_events(FakeCS(hands_on_level=0))

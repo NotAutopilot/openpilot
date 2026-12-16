@@ -44,7 +44,7 @@ class StateMachine:
   def check_contains_in_list(self) -> bool:
     return bool(self._events.contains_in_list(GEARS_ALLOW_PAUSED) or self._events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT))
 
-  def update(self):
+  def update(self, *, allow_enable: bool = True):
     # soft disable timer and current alert types are from the state machine of openpilot
     # decrement the soft disable timer at every step, as it's reset on
     # entrance in SOFT_DISABLING state
@@ -90,7 +90,7 @@ class StateMachine:
 
         # PAUSED
         elif self.state == State.paused:
-          if self.check_contains(ET.ENABLE):
+          if allow_enable and self.check_contains(ET.ENABLE):
             if self.check_contains(ET.NO_ENTRY):
               self.add_current_alert_types(ET.NO_ENTRY)
 
@@ -117,7 +117,7 @@ class StateMachine:
 
     # DISABLED
     elif self.state == State.disabled:
-      if self.check_contains(ET.ENABLE):
+      if allow_enable and self.check_contains(ET.ENABLE):
         if self.check_contains(ET.NO_ENTRY):
           # Pre-AP MAIN is momentary. Starting paused would silently engage
           # when the model is ready, even if the driver released the stalk.
