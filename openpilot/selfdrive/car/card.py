@@ -23,6 +23,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_UNSET
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
+from openpilot.selfdrive.car.preap_enable import controls_passive
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
@@ -67,8 +68,9 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
 def startup_get_car(params: Params, can_recv: CanRecvCallable, can_send: CanSendCallable,
                     set_obd_multiplexing: ObdCallback, alpha_long_allowed: bool, is_release: bool,
                     cached_params, init_params_list_sp, is_release_sp: bool):
-  # An explicit environment selection takes precedence over the saved Pre-AP lock.
-  # Without the lock, leave discovery and SKIP_FW_QUERY unchanged.
+  # Manual override when CAN fingerprinting does not recognize a Pre-AP Model S.
+  # An explicit FINGERPRINT environment variable still wins. With the override
+  # off, discovery is the normal firmware query followed by CAN.
   fixed_fingerprint = None
   skip_fw_query = None
   if not os.environ.get("FINGERPRINT") and params.get_bool("NAPForcePreAP"):
@@ -146,13 +148,14 @@ class Car:
     set_alternative_experience(self.CP, self.CP_SP, self.params)
     set_car_specific_params(self.CP, self.CP_SP, self.params)
 
+    tesla_preap = any(cfg.safetyModel == car.CarParams.SafetyModel.teslaPreap for cfg in self.CP.safetyConfigs)
+    self._other_safety_configs = None
+    self._nap_enabled = self.params.get_bool("NAPEnabled")
+    self._nap_enabled_live = self._nap_enabled
+    self._apply_controls_flag(self._nap_enabled)
+
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
-    self.CP.passive = not controller_available or self.CP.dashcamOnly
-    if self.CP.passive:
-      safety_config = structs.CarParams.SafetyConfig()
-      safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
-      self.CP.safetyConfigs = [safety_config]
 
     if self.CP.secOcRequired:
       # Copy user key if available
@@ -181,10 +184,7 @@ class Car:
       self.params.put("CarParamsPrevRoute", prev_cp, block=True)
 
     # Write CarParams for controls and radard
-    cp_bytes = self.CP.to_bytes()
-    self.params.put("CarParams", cp_bytes, block=True)
-    self.params.put("CarParamsCache", cp_bytes)
-    self.params.put("CarParamsPersistent", cp_bytes)
+    self._publish_car_params()
 
     # Write CarParamsSP for controls
     # convert to pycapnp representation for caching and logging
@@ -204,7 +204,6 @@ class Car:
 
     self._can_packets: list[CanData] = []
     self.radar_donor_vin = None
-    tesla_preap = any(cfg.safetyModel == car.CarParams.SafetyModel.teslaPreap for cfg in self.CP.safetyConfigs)
     if tesla_preap:
       from opendbc.car.tesla.preap.nap_conf import nap_conf
       from opendbc.car.tesla.preap.radar_donor_vin import RadarDonorVinCommissioner
@@ -216,6 +215,41 @@ class Car:
 
       self._nap_conf = nap_conf
       self.radar_donor_vin = RadarDonorVinCommissioner(store_donor_vin)
+
+  def _apply_controls_flag(self, nap_enabled: bool) -> None:
+    """NAPEnabled is the controls-allowed flag. Pre-AP can flip it without a reboot."""
+    openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
+    passive = controls_passive(
+      self.CP.carFingerprint, nap_enabled, openpilot_enabled, self.CI.CC is not None, self.CP.dashcamOnly,
+    )
+    # A list of builders aliases the field and is cleared on replacement. Swap the
+    # two lists within the same message instead of allocating on every transition.
+    if self._other_safety_configs is None:
+      if passive:
+        self._other_safety_configs = self.CP.disown("safetyConfigs")
+        self.CP.init("safetyConfigs", 1)[0].safetyModel = car.CarParams.SafetyModel.noOutput
+    elif passive != self.CP.passive:
+      current = self.CP.disown("safetyConfigs")
+      self.CP.adopt("safetyConfigs", self._other_safety_configs)
+      self._other_safety_configs = current
+    if self.CP.passive and not passive:
+      self.initialized_prev = False
+    self.CP.passive = passive
+
+  def _publish_car_params(self) -> None:
+    cp_bytes = self.CP.to_bytes()
+    self.CP.clear_write_flag()
+    self.params.put("CarParams", cp_bytes, block=True)
+    self.params.put("CarParamsCache", cp_bytes)
+    self.params.put("CarParamsPersistent", cp_bytes)
+
+  def _sync_controls_flag(self) -> None:
+    nap_enabled = self._nap_enabled_live
+    if nap_enabled == self._nap_enabled:
+      return
+    self._nap_enabled = nap_enabled
+    self._apply_controls_flag(nap_enabled)
+    self._publish_car_params()
 
   def state_update(self) -> tuple[car.CarState, custom.CarStateSP, structs.RadarDataT | None]:
     """carState update loop, driven by can"""
@@ -329,6 +363,15 @@ class Car:
     if self.sm.all_alive(['carControl']):
       # send car controls over can
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
+      # Panda's angle-rate anchor stays on the measured wheel until it accepts
+      # an enabled command. Tell the Pre-AP controller before it builds 0x488,
+      # using the same pandaStates sample this loop already trusts.
+      cc = getattr(self.CI, "CC", None)
+      if cc is not None and self.sm.valid['pandaStates'] and hasattr(cc, "set_panda_steer_allowed"):
+        steer_allowed = any(
+          ps.controlsAllowed or ps.controlsAllowedLateral for ps in self.sm['pandaStates']
+        )
+        cc.set_panda_steer_allowed(steer_allowed)
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       can_sends = list(can_sends)
       if self.radar_donor_vin is not None:
@@ -361,6 +404,7 @@ class Car:
       self.CC_prev = CC
 
   def step(self):
+    self._sync_controls_flag()
     CS, CS_SP, RD = self.state_update()
 
     self.state_publish(CS, CS_SP, RD)
@@ -378,6 +422,7 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+      self._nap_enabled_live = self.params.get_bool("NAPEnabled")
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()

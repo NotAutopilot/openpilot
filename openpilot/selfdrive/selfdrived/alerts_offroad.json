@@ -44,6 +44,10 @@
     "text": "Chestnut USB link is slow. Check the USB cable. The current speed is %1.",
     "severity": 0
   },
+  "Offroad_AcceleratorUnavailable": {
+    "text": "Jetlink unavailable: %1",
+    "severity": 0
+  },
   "Offroad_UnregisteredHardware": {
     "text": "Device not registered. This device failed to register with comma.ai, so it won't connect or upload to comma.ai servers and receives no support. If you purchased it at comma.ai/shop, open a ticket at comma.ai/support.",
     "severity": 1

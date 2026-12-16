@@ -6,7 +6,10 @@ See the LICENSE.md file in the root directory for more details.
 """
 
 
-from openpilot.cereal import custom
+from unittest.mock import patch
+
+from opendbc.car.tesla.values import CAR
+from openpilot.cereal import custom, log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.mads.state import StateMachine, SOFT_DISABLE_TIME
 from openpilot.selfdrive.selfdrived.events import ET, NormalPermanentAlert, Events
@@ -44,7 +47,7 @@ class TestMADSStateMachine(OpenpilotTestCase):
   def setup_method(self):
     mocker = self._fixture("mocker")
     # Synthetic event 0 must not replace lkasEnable for later tests.
-    mocker.patch.dict(EVENTS_SP)
+    self.enterContext(patch.dict(EVENTS_SP))
     self.mads = MockMADS(mocker)
     self.state_machine = StateMachine(self.mads)
     self.events = self.mads.selfdrive.events
@@ -113,6 +116,34 @@ class TestMADSStateMachine(OpenpilotTestCase):
       self.state_machine.update()
       assert self.state_machine.state == State.disabled
       self.clear_events()
+
+  def test_preap_model_loading_takes_priority_over_brake_hold(self):
+    self.mads.selfdrive.CP.carFingerprint = CAR.TESLA_MODEL_S_PREAP
+    self._begin_step(long_active=False)
+    self.events.add(log.OnroadEvent.EventName.bigModelLoading)
+    self.events_sp.add(EventNameSP.silentBrakeHold)
+    self.events_sp.add(EventNameSP.lkasEnable)
+    assert self.state_machine.update() == (False, False)
+    assert ET.NO_ENTRY in self.mads.selfdrive.state_machine.current_alert_types
+
+  def test_preap_brake_hold_preserves_pause_across_model_loading(self):
+    self.mads.selfdrive.CP.carFingerprint = CAR.TESLA_MODEL_S_PREAP
+    self.events_sp.add(EventNameSP.silentBrakeHold)
+    self.events_sp.add(EventNameSP.lkasEnable)
+    assert self.state_machine.update() == (True, False)
+    self.clear_events()
+    self.events.add(log.OnroadEvent.EventName.bigModelLoading)
+    self.events_sp.add(EventNameSP.silentLkasEnable)
+    assert self.state_machine.update() == (True, False)
+    self.clear_events()
+    self.events_sp.add(EventNameSP.silentLkasEnable)
+    assert self.state_machine.update() == (True, True)
+
+  def test_non_preap_model_loading_allows_paused_entry(self):
+    self.mads.selfdrive.CP.carFingerprint = CAR.TESLA_MODEL_3
+    self.events.add(log.OnroadEvent.EventName.bigModelLoading)
+    self.events_sp.add(EventNameSP.lkasEnable)
+    assert self.state_machine.update() == (True, False)
 
   def test_no_entry_paused(self):
     self.state_machine.state = State.paused

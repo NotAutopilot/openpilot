@@ -1,0 +1,120 @@
+import pytest
+
+from opendbc.car.structs import car
+from openpilot.cereal import custom, log
+from openpilot.common.params import Params
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT
+from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+
+SafetyModel = car.CarParams.SafetyModel
+State = log.SelfdriveState.OpenpilotState
+MadsState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
+EventName = log.OnroadEvent.EventName
+EventNameSP = custom.OnroadEventSP.EventName
+
+
+def _publish(params, *, passive, fingerprint=PREAP_FINGERPRINT, dashcam_only=False, model=None):
+  cp = car.CarParams.new_message(brand="tesla", carFingerprint=fingerprint, passive=passive, dashcamOnly=dashcam_only,
+                                 openpilotLongitudinalControl=True, pcmCruise=False)
+  config = cp.init("safetyConfigs", 1)[0]
+  config.safetyModel = model if model is not None else (SafetyModel.noOutput if passive else SafetyModel.teslaPreap)
+  config.safetyParam = 0 if passive else 3
+  params.put("CarParams", cp.to_bytes(), block=True)
+
+
+@pytest.fixture
+def start_selfdrived(monkeypatch):
+  with OpenpilotPrefix():
+    params = Params()
+    params.put_bool("OpenpilotEnabledToggle", True, block=True)
+    params.put_bool("Mads", True, block=True)
+
+    def start(*, passive):
+      params.put_bool("NAPEnabled", not passive, block=True)
+      _publish(params, passive=passive)
+      sd = SelfdriveD(CP_SP=custom.CarParamsSP.new_message())
+      sd.initialized = True
+      sd.cs_fresh = sd.cs_sp_fresh = True
+      cs = car.CarState.new_message(canValid=True, gearShifter="drive")
+      cs.cruiseState.available = True
+      monkeypatch.setattr(sd, "data_sample", lambda: cs)
+      return sd
+
+    yield start
+
+
+def test_preap_waits_for_card_before_leaving_dashcam(start_selfdrived):
+  sd = start_selfdrived(passive=True)
+  sd.params.put_bool("NAPEnabled", True, block=True)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert sd.CP.passive and sd.events.has(EventName.dashcamMode)
+
+  _publish(sd.params, passive=False)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert not sd.events.has(EventName.dashcamMode)
+  assert not sd.enabled and not sd.mads.enabled
+  for consumer in (sd, sd.car_events, sd.car_events_sp, sd.mads, sd.icbm):
+    assert not consumer.CP.passive
+    config, = consumer.CP.safetyConfigs
+    assert config.safetyModel == SafetyModel.teslaPreap and config.safetyParam == 3
+
+
+@pytest.mark.parametrize("invalid", [{"fingerprint": "other"}, {"dashcam_only": True}, {"model": SafetyModel.noOutput}])
+def test_preap_rejects_incompatible_active_params(start_selfdrived, invalid):
+  sd = start_selfdrived(passive=True)
+  sd.params.put_bool("NAPEnabled", True, block=True)
+  _publish(sd.params, passive=False, **invalid)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert sd.CP.passive and sd.events.has(EventName.dashcamMode)
+  assert sd.CP.safetyConfigs[0].safetyModel == SafetyModel.noOutput
+
+
+def test_preap_requires_training_and_openpilot_toggle(start_selfdrived):
+  sd = start_selfdrived(passive=True)
+  _publish(sd.params, passive=False)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert sd.CP.passive
+  sd.params.put_bool("OpenpilotEnabledToggle", False, block=True)
+  sd.params.put_bool("NAPEnabled", True, block=True)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert sd.CP.passive
+
+
+def test_preap_passive_clears_engagement_and_discards_latched_pull(start_selfdrived):
+  sd = start_selfdrived(passive=False)
+  sd.step()  # Seed the intent sequence before engagement.
+  sd.enabled = sd.active = sd.mads.enabled = sd.mads.active = True
+  sd.state_machine.state = State.enabled
+  sd.mads.state_machine.state = MadsState.enabled
+
+  sd.params.put_bool("NAPEnabled", False, block=True)
+  _publish(sd.params, passive=True)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert sd.events.has(EventName.dashcamMode) and sd.mads.CP.passive
+  config, = sd.CP.safetyConfigs
+  assert config.safetyModel == SafetyModel.noOutput and config.safetyParam == 0
+  assert not sd.enabled and not sd.active and sd.state_machine.state == State.disabled
+  assert not sd.mads.enabled and not sd.mads.active and sd.mads.state_machine.state == MadsState.disabled
+
+  sd.CS_SP.preapIntentSequence = 1
+  sd.CS_SP.preapLateralIntent = "mainCruiseRequest"
+  sd.CS_SP.preapLongitudinalIntent = "enable"
+  sd.step()
+  sd.params.put_bool("NAPEnabled", True, block=True)
+  _publish(sd.params, passive=False)
+  sd._sync_preap_controls_flag()
+  sd.step()
+  assert not sd.CP.passive and not sd.events.has(EventName.dashcamMode)
+  assert not sd.events.has(EventName.buttonEnable) and not sd.events_sp.has(EventNameSP.lkasEnable)
+  assert not sd.enabled and not sd.mads.enabled
+
+  sd.CS_SP.preapIntentSequence = 2
+  sd.step()
+  assert sd.events.has(EventName.buttonEnable) and sd.events_sp.has(EventNameSP.lkasEnable)

@@ -2,7 +2,9 @@
 import os
 import time
 import threading
+from collections import deque
 
+import capnp
 import openpilot.cereal.messaging as messaging
 
 from openpilot.cereal import log, custom
@@ -17,6 +19,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT, preap_controls_allowed
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
@@ -32,6 +35,7 @@ from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
+from openpilot.sunnypilot.selfdrive.selfdrived.accelerator_events import AcceleratorEvents
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.selfdrived.preap_alerts import radar_state_has_fault
 from opendbc.car.tesla.preap.sp.platform import preap_radar_present
@@ -77,6 +81,10 @@ class SelfdriveD:
       cloudlog.info("selfdrived got CarParamsSP")
     else:
       self.CP_SP = CP_SP
+
+    # Pre-AP can change safety mode live. Share one writable copy with all CP consumers.
+    if self.CP.carFingerprint == PREAP_FINGERPRINT and isinstance(self.CP, capnp._DynamicStructReader):
+      self.CP = self.CP.as_builder()
 
     self.car_events = CarEvents(self.CP)
 
@@ -125,6 +133,8 @@ class SelfdriveD:
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
+    self.chestnut_loading = self.params.get_bool("ChestnutLoading")
+    self.chestnut_active = self.params.get("ChestnutActive")
     openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
 
     car_recognized = self.CP.brand != 'mock'
@@ -149,7 +159,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = get_sanitize_int_param(
+    self.personality = self._personality_param = get_sanitize_int_param(
       "LongitudinalPersonality",
       min(log.LongitudinalPersonality.schema.enumerants.values()),
       max(log.LongitudinalPersonality.schema.enumerants.values()),
@@ -164,7 +174,8 @@ class SelfdriveD:
     self.prev_preap_chimes = PreAPChimeState()
     self.preap_regen_demand = RegenDemandCheck()
 
-    self.ignored_processes = {'mapd', }
+    self._jetlink_events = AcceleratorEvents()
+    self.ignored_processes = {'mapd', *AcceleratorEvents.OPTIONAL_PROCESSES}
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote
@@ -183,6 +194,9 @@ class SelfdriveD:
       self.events.add(EventName.carUnrecognized, static=True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
+
+    self._nap_controls_flag = not self.CP.passive
+    self._preap_controls_updates = deque()
 
     self.events_sp = EventsSP()
     self.events_sp_prev = []
@@ -205,7 +219,7 @@ class SelfdriveD:
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
 
-    loading = self.params.get_bool("ChestnutLoading")
+    loading = self.chestnut_loading
     if self.big_model_loading and not loading:
       self.big_model_ready_t = time.monotonic()
       self.events_sp.add(custom.OnroadEventSP.EventName.bigModelReady)
@@ -213,7 +227,7 @@ class SelfdriveD:
     if self.big_model_loading:
       self.events.add(EventName.bigModelLoading)
 
-    big_active = self.params.get("ChestnutActive")
+    big_active = self.chestnut_active
     chestnut_present = self.sm['deviceState'].chestnutPresent
     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
     big_failed = big_active is False or model_unavailable or (self.big_model_active and not chestnut_present)
@@ -227,6 +241,8 @@ class SelfdriveD:
       self.big_model_active = True
     if not self.enabled and not model_unavailable:
       self.big_model_active = False
+
+    self._jetlink_events.update(self.sm, self.enabled or self.mads.enabled, self.events, self.events_sp)
 
     if self.sm.recv_frame['lateralManeuverPlan'] > 0:
       self.events.add(EventName.lateralManeuver)
@@ -273,6 +289,9 @@ class SelfdriveD:
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
         self.events.add(EventName.tooDistracted)
       # Alerts
+      if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
+         self.sm['driverMonitoringState'].alertLevel == AlertLevel.none:
+        self.events.add(EventName.sleepWarning)
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
       if self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
         self.events.add(EventName.driverDistracted1 if vision_dm else EventName.driverUnresponsive1)
@@ -495,7 +514,7 @@ class SelfdriveD:
     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))
     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
     warmup_sec = 5.
-    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
+    big_model_settling = self.big_model_loading or self._jetlink_events.settling or time.monotonic() < self.big_model_ready_t + warmup_sec
     if not self.sm.all_checks() and no_system_errors and not big_model_settling:  # the load holds modelV2 and friends back on purpose
       if not self.sm.all_alive():
         self.events.add(EventName.commIssue)
@@ -718,6 +737,8 @@ class SelfdriveD:
 
   def step(self):
     CS = self.data_sample()
+    while self._preap_controls_updates:
+      self._apply_preap_controls(self._preap_controls_updates.popleft())
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
@@ -730,14 +751,65 @@ class SelfdriveD:
 
     self.CS_prev = CS
 
+  def _sync_preap_controls_flag(self) -> None:
+    """Wait for card to publish the requested mode. A toggle alone never grants controls."""
+    if self.CP.carFingerprint != PREAP_FINGERPRINT:
+      return
+    allowed = preap_controls_allowed(self.CP.carFingerprint, self.params.get_bool("NAPEnabled"))
+    if allowed == self._nap_controls_flag:
+      return
+    raw = self.params.get("CarParams")
+    if raw is None:
+      return
+    updated = messaging.log_from_bytes(raw, car.CarParams)
+    if updated.carFingerprint != self.CP.carFingerprint or updated.passive == allowed:
+      return
+    if allowed and (self.CP.dashcamOnly or updated.dashcamOnly or not self.params.get_bool("OpenpilotEnabledToggle")
+                    or len(updated.safetyConfigs) != 1 or updated.safetyConfigs[0].safetyModel != SafetyModel.teslaPreap):
+      return
+
+    # Apply between frames, in order, so even a short passive interval clears engagement.
+    self._preap_controls_updates.append(updated)
+    self._nap_controls_flag = allowed
+
+  def _apply_preap_controls(self, updated: car.CarParams) -> None:
+    self.CP.passive = updated.passive
+    # Reuse the list: replacing it on every toggle grows the Cap'n Proto message.
+    configs = self.CP.safetyConfigs
+    if len(configs) != len(updated.safetyConfigs):
+      configs = self.CP.init("safetyConfigs", len(updated.safetyConfigs))
+    for config, published in zip(configs, updated.safetyConfigs, strict=True):
+      config.safetyModel = published.safetyModel
+      config.safetyParam = published.safetyParam
+
+    if updated.passive:
+      self.events.add(EventName.dashcamMode, static=True)
+      self.enabled = self.active = False
+      self.state_machine.state = State.disabled
+      self.state_machine.current_alert_types = [ET.PERMANENT]
+      self.mads.enabled = self.mads.active = False
+      self.mads.state_machine.state = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState.disabled
+      # The first record after dashcam mode may contain a pull made while passive.
+      intent = self.car_events_sp.preap_intent
+      if intent is not None and not intent.fail_closed:
+        intent.seeded = False
+    else:
+      self.events.remove(EventName.dashcamMode, static=True)
+
+  # file reads can block for 100+ ms when the disk is busy, so keep them off the 100 Hz loop
   def params_thread(self, evt):
     while not evt.is_set():
+      self.chestnut_loading = self.params.get_bool("ChestnutLoading")
+      self.chestnut_active = self.params.get("ChestnutActive")
       self.is_metric = self.params.get_bool("IsMetric")
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      if personality != self._personality_param:
+        self.personality = self._personality_param = personality
 
       self.mads.read_params()
+      self._sync_preap_controls_flag()
       time.sleep(0.1)
 
   def run(self):

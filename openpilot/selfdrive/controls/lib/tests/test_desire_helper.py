@@ -76,6 +76,19 @@ def test_tap_arms_pre_lane_change():
   assert dh.queued_changes == 1
 
 
+def test_steering_held_through_engagement_needs_fresh_nudge():
+  dh = DesireHelper()
+  held = FakeCarState(steering_pressed=True, steering_torque=1.0)
+  dh.update(held, False, 0.0)
+  _tick(dh, held)
+  _tick(dh, _nudge_left(), n=2)
+  assert dh.lane_change_state == LaneChangeState.preLaneChange
+
+  _tick(dh, FakeCarState(left=True))
+  _tick(dh, _nudge_left())
+  assert dh.lane_change_state == LaneChangeState.laneChangeStarting
+
+
 def test_latch_survives_blinker_lamp_off():
   dh = DesireHelper()
   _arm_left(dh)

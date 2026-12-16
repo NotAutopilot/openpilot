@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+from opendbc.car.tesla.preap.sp.platform import is_preap_platform
 from openpilot.cereal import log, custom
 from openpilot.selfdrive.selfdrived.events import ET
 from openpilot.selfdrive.selfdrived.state import SOFT_DISABLE_TIME
@@ -20,7 +21,8 @@ ENABLED_STATES = (State.paused, *ACTIVE_STATES)
 GEARS_ALLOW_PAUSED_SILENT = [EventNameSP.silentWrongGear, EventNameSP.silentReverseGear, EventNameSP.silentBrakeHold,
                              EventNameSP.silentDoorOpen, EventNameSP.silentSeatbeltNotLatched, EventNameSP.silentParkBrake]
 GEARS_ALLOW_PAUSED = [EventName.wrongGear, EventName.reverseGear, EventName.brakeHold,
-                      EventName.doorOpen, EventName.seatbeltNotLatched, EventName.parkBrake]
+                      EventName.doorOpen, EventName.seatbeltNotLatched, EventName.parkBrake,
+                      EventName.bigModelLoading]
 
 
 class StateMachine:
@@ -117,7 +119,10 @@ class StateMachine:
     elif self.state == State.disabled:
       if self.check_contains(ET.ENABLE):
         if self.check_contains(ET.NO_ENTRY):
-          if self.check_contains_in_list():
+          # Pre-AP MAIN is momentary. Starting paused would silently engage
+          # when the model is ready, even if the driver released the stalk.
+          reject_pull = self._events.has(EventName.bigModelLoading) and is_preap_platform(self.selfdrive.CP)
+          if not reject_pull and self.check_contains_in_list():
             self.state = State.paused
           self.add_current_alert_types(ET.NO_ENTRY)
 

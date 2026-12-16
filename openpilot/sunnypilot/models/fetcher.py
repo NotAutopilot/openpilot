@@ -110,6 +110,35 @@ class ModelCache:
     self.params.put(self._LAST_SYNC_KEY, int(time.monotonic() * 1e9), block=True)
 
 
+# stamped on the big-model catalog when it is jetlink's list, not sunnypilot's
+_JETLINK_KEY = "jetlink"
+
+
+def _is_jetlinks(catalog) -> bool:
+  return isinstance(catalog, dict) and catalog.get(_JETLINK_KEY) is True
+
+
+class _BigCatalogCache(ModelCache):
+  """The big-model catalog, expired once when it was fetched for the other hardware.
+  A chestnut coming or going changes whose list it is."""
+
+  def __init__(self, params: Params, suffix: str, fetcher: "ModelFetcher"):
+    super().__init__(params, suffix=suffix)
+    self._refetched_for: bool | None = None
+    self._fetcher = fetcher
+
+  def get(self) -> tuple[dict, bool]:
+    cached_data, is_expired = super().get()
+    from openpilot.sunnypilot import jetlink_adapter
+    jetlink = jetlink_adapter.lists_big_models()
+    self._fetcher._show_jetlink_list(jetlink)
+    if cached_data and not is_expired and _is_jetlinks(cached_data) != jetlink and self._refetched_for != jetlink:
+      self._refetched_for = jetlink
+      cloudlog.warning(f"big-model catalog was fetched for {'a chestnut' if jetlink else 'jetlink'}; refetching")
+      is_expired = True
+    return cached_data, is_expired
+
+
 class ModelFetcher:
   """Handles fetching and caching of model data from remote source"""
   MODEL_URL = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-models/refs/heads/gh-pages/docs/driving_models_v27.json"
@@ -132,6 +161,16 @@ class ModelFetcher:
       "qcom": self.MODEL_URL,
       "chestnut": self.MODEL_URL_CHESTNUT,
     }, block=True)
+    self._active_json = {"qcom": self.MODEL_URL, "chestnut": self.MODEL_URL_CHESTNUT}
+    cache = self.model_caches["chestnut"] = _BigCatalogCache(params, self.MODEL_SOURCES["chestnut"][1], self)
+    self._show_jetlink_list(_is_jetlinks(params.get(cache._CACHE_KEY)))
+
+  def _show_jetlink_list(self, jetlink: bool) -> None:
+    """Drop the chestnut catalog URL while jetlink's list stands in for it."""
+    active = {"qcom": self.MODEL_URL} if jetlink else {"qcom": self.MODEL_URL, "chestnut": self.MODEL_URL_CHESTNUT}
+    if active != self._active_json:
+      self.params.put("ModelManager_ActiveJson", active, block=True)
+      self._active_json = active
 
   @staticmethod
   def active_source(chestnut_present: bool) -> str:
@@ -140,7 +179,24 @@ class ModelFetcher:
   def _fetch_and_cache_models(self, source: str) -> list[custom.ModelManagerSP.ModelBundle] | None:
     """Fetches fresh model data from remote and updates cache.
     Returns None on transport errors. Raises on 404 and other fatal HTTP errors.
+    With no chestnut fitted, the big-model list is jetlink's catalog.
     """
+    if source == "chestnut":
+      from openpilot.sunnypilot import jetlink_adapter
+      if jetlink_adapter.lists_big_models():
+        from openpilot.sunnypilot.models.helpers import REQUIRED_JSON_VERSION
+        catalog = jetlink_adapter.big_catalog(REQUIRED_JSON_VERSION)
+        if not isinstance(catalog, dict):
+          return None
+        catalog = {**catalog, _JETLINK_KEY: True}
+        try:
+          parsed = self.model_parser.parse_models(catalog)
+        except Exception:
+          cloudlog.exception("jetlink's big-model list does not parse")
+          return None
+        if parsed:
+          self.model_caches[source].set(catalog)
+        return parsed
     model_url, _ = self.MODEL_SOURCES[source]
     try:
       response = requests.get(model_url, timeout=10)

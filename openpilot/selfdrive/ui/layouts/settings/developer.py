@@ -1,6 +1,7 @@
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.widgets.ssh_key import ssh_key_item
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot import jetlink_adapter
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.list_view import toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
@@ -44,7 +45,7 @@ class DeveloperLayout(Widget):
       description=lambda: tr(DESCRIPTIONS["enable_adb"]),
       initial_state=self._params.get_bool("AdbEnabled"),
       callback=self._on_enable_adb,
-      enabled=ui_state.is_offroad,
+      enabled=lambda: ui_state.is_offroad() and not jetlink_adapter.link_holds_port(),
     )
 
     # SSH enable toggle + SSH key management
@@ -153,6 +154,7 @@ class DeveloperLayout(Widget):
       ("ShowDebugInfo", self._ui_debug_toggle),
     ):
       item.action_item.set_state(self._params.get_bool(key))
+    self._adb_toggle.action_item.set_enabled(lambda: ui_state.is_offroad() and not jetlink_adapter.link_holds_port())
 
   def _on_enable_ui_debug(self, state: bool):
     self._params.put_bool("ShowDebugInfo", state, block=True)

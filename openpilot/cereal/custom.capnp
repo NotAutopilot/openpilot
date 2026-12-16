@@ -364,6 +364,8 @@ struct OnroadEventSP @0xda96579883444c35 {
     pedalCruiseDisabled @27;
     pedalUnavailable @28;
     bigModelReady @29;
+    bigModelAvailable @30;
+    bigModelLinkLost @31;
   }
 }
 
@@ -552,6 +554,9 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLeftProb @7 :Float32;
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
+  # jetlink's big-model state (none, joining, ready, running, retrying, unavailable).
+  # unset reads as none, so a drive with the link off does not change this message
+  acceleratorState @10 :Text;
 
   enum TurnDirection {
     none @0;

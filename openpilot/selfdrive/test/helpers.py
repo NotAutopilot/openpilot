@@ -20,6 +20,7 @@ def set_params_enabled():
   params.put("HasAcceptedTerms", terms_version, block=True)
   params.put("CompletedTrainingVersion", training_version, block=True)
   params.put_bool("OpenpilotEnabledToggle", True, block=True)
+  params.put_bool("NAPEnabled", True, block=True)
 
   # valid calib
   msg = messaging.new_message('extrinsicsCalibration')
