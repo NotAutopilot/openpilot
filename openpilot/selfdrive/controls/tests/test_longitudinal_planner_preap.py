@@ -16,9 +16,6 @@ class _FakeParams:
   def __init__(self, values=None):
     self._values = dict(values or {})
 
-  def get(self, key, return_default=False):
-    return self._values.get(key)
-
   def get_bool(self, key):
     return bool(self._values.get(key, False))
 
@@ -164,7 +161,7 @@ def test_preap_adaptive_accel_ignores_vision_only_lead():
   assert follow_limit is not None and follow_limit < ACCEL_MAX
 
   def run_with_lead(*, radar: bool) -> LongitudinalPlanner:
-    params = _FakeParams({"NAPAdaptiveAccel": True, "NAPFollowDistance": 4})
+    params = _FakeParams({"NAPAdaptiveAccel": True})
     planner = LongitudinalPlanner(CP, CP_SP, init_v=v_ego, params=params)
     inputs = make_planner_inputs(
       v_ego=v_ego,

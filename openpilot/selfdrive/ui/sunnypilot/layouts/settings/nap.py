@@ -13,9 +13,6 @@ from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   acknowledgments_html, find_preset_index,
   pedal_calibration_entry_block_reason, pedal_calibration_entry_enabled,
 )
-from openpilot.selfdrive.ui.onroad.follow_distance_indicator import (
-  live_stalk_follow_distance, note_follow_distance_tap, selected_follow_distance,
-)
 from openpilot.selfdrive.ui.radar.radar_view import RadarMonitorDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.car.tesla.preap.tools import instructions as preap_instructions
@@ -126,16 +123,6 @@ class NAPLayout(Widget):
     self._add_toggle(NAPParamKeys.PEDAL_ENABLED, tr("Pedal Interceptor"),
                      tr("Enable Comma Pedal hardware for direct throttle control."),
                      enabled=ui_state.is_offroad)
-    follow_dist = int(self._params.get(NAPParamKeys.FOLLOW_DISTANCE, return_default=True) or 4)
-    self._follow_buttons = multiple_button_item_sp(
-      title=lambda: tr("Follow Distance"),
-      description=lambda: tr("Follow distance (1=closest, 7=farthest). Overridden by cruise stalk if present."),
-      buttons=["1", "2", "3", "4", "5", "6", "7"],
-      button_width=80,
-      selected_index=max(0, min(6, follow_dist - 1)),
-      callback=self._on_follow_distance,
-    )
-    self._main_items.append(self._follow_buttons)
 
     self._main_items.append(SectionHeader(tr("Pedal Hardware")))
     self._pedal_bus_buttons = multiple_button_item_sp(
@@ -426,11 +413,6 @@ class NAPLayout(Widget):
     self._toggle_map[param_key] = item
     (dest if dest is not None else self._main_items).append(item)
 
-  def _on_follow_distance(self, index: int):
-    distance = index + 1
-    self._params.put(NAPParamKeys.FOLLOW_DISTANCE, distance)
-    note_follow_distance_tap(distance, live_stalk_follow_distance(ui_state.sm))
-
   def _on_pedal_can_bus(self, index: int):
     self._params.put(NAPParamKeys.PEDAL_CAN_BUS, PEDAL_CAN_BUS_VALUES[index])
 
@@ -598,8 +580,6 @@ class NAPLayout(Widget):
     super()._update_state()
     if self._page == "development" and not self._development_enabled():
       self._close_subpage()
-    if self._page == "main":
-      self._refresh_follow_distance()
 
   def _render(self, rect):
     if self._page == "main":
@@ -619,7 +599,6 @@ class NAPLayout(Widget):
   def _refresh_toggles(self):
     for key, item in self._toggle_map.items():
       item.action_item.set_state(self._params.get_bool(key))
-    self._refresh_follow_distance()
     self._pedal_bus_buttons.action_item.set_selected_button(
       pedal_bus_selector_index(self._params.get(NAPParamKeys.PEDAL_CAN_BUS)))
     brake_factor = self._params.get(NAPParamKeys.BRAKE_FACTOR, return_default=True)
@@ -629,9 +608,3 @@ class NAPLayout(Widget):
     self._radar_position_buttons.action_item.set_selected_button(max(0, min(2, radar_position)))
     radar_epas = int(self._params.get(NAPParamKeys.RADAR_EPAS_TYPE, return_default=True) or 0)
     self._radar_epas_buttons.action_item.set_selected_button(max(0, min(4, radar_epas)))
-
-  def _refresh_follow_distance(self):
-    selected = selected_follow_distance(live_stalk_follow_distance(ui_state.sm)) if ui_state.started else 0
-    # Live driver selection must not wait for, or be rolled back by, queued disk writes.
-    follow_dist = selected or int(self._params.get(NAPParamKeys.FOLLOW_DISTANCE, return_default=True) or 4)
-    self._follow_buttons.action_item.set_selected_button(max(0, min(6, follow_dist - 1)))

@@ -15,14 +15,6 @@ LEAD_STEPS = (np.asarray(ModelConstants.LEAD_T_IDXS) / DT_MDL).astype(int)
 
 
 class _ManeuverParams:
-  def __init__(self, nap_follow_dist):
-    self.nap_follow_dist = nap_follow_dist
-
-  def get(self, key, return_default=False):
-    assert return_default
-    assert key == "NAPFollowDistance"
-    return self.nap_follow_dist
-
   @staticmethod
   def get_bool(key):
     assert key == "NAPAdaptiveAccel"
@@ -42,7 +34,7 @@ class Maneuver:
 
     self.enabled = kwargs.get("enabled", True)
     self.personality = kwargs.get("personality", 0)
-    self.nap_follow_dist = kwargs.get("nap_follow_dist")
+    self.preap = kwargs.get("preap", False)
     self.force_decel = kwargs.get("force_decel", False)
 
     # eval
@@ -136,7 +128,7 @@ class Maneuver:
     self.x_ego[i + 1] = self.x_ego[i] + v_ego * DT_MDL
 
   def evaluate(self):
-    if self.nap_follow_dist is None:
+    if not self.preap:
       CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
       CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.HONDA_CIVIC)
       params = None
@@ -149,7 +141,7 @@ class Maneuver:
       CP.steerRatio = 15.75
       CP.wheelbase = 2.959
       CP_SP = CarParamsSP()
-      params = _ManeuverParams(self.nap_follow_dist)
+      params = _ManeuverParams()
 
     self.planner = LongitudinalPlanner(CP, CP_SP, init_v=self.v_ego[0], params=params)
     self.track = Track(0, float(self.v_lead[0]), KalmanParams(DT_MDL))

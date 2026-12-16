@@ -1262,8 +1262,8 @@ struct LongitudinalPlan @0xe00b5b3eba12876c {
   shouldStop @37: Bool;
   allowThrottle @38: Bool;
   allowBrake @39: Bool;
-  napFollowDistance @41 :UInt8;
-  tFollow @42 :Float32;
+  napFollowDistance @41 :UInt8;  # Legacy Pre-AP setting; only populated in older logs.
+  tFollow @42 :Float32;  # MPC follow time in seconds.
 
 
   solverExecutionTime @35 :Float32;

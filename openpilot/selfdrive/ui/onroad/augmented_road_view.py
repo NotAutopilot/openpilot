@@ -4,12 +4,11 @@ from openpilot.cereal import log
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer, get_alert
+from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.selfdrive.ui.onroad.follow_distance_indicator import FollowDistanceIndicator
 from openpilot.selfdrive.ui.radar.radar_view import RadarHudOverlay, radar_hud_rect
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
@@ -59,12 +58,10 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self.alert_renderer = AlertRenderer()
     self.driver_state_renderer = DriverStateRenderer()
     self._radar_hud = RadarHudOverlay()
-    self._follow_distance = FollowDistanceIndicator()
 
   def _render(self, rect):
     # Only render when system is started to avoid invalid data access
     if not ui_state.started:
-      self._follow_distance.reset_offroad()
       return
 
     self._switch_stream_if_needed(ui_state.sm)
@@ -96,7 +93,6 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self.model_renderer.render(self._content_rect)
     AugmentedRoadViewSP.update_fade_out_bottom_overlay(self, self._content_rect)
     self._hud_renderer.render(self._content_rect)
-    self._follow_distance.render(self._content_rect, alert=get_alert(ui_state.sm) is not None)
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)
     self._radar_hud.render(radar_hud_rect(self._content_rect))

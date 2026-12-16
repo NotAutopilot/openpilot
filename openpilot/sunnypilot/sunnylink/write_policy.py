@@ -1,9 +1,9 @@
 """Remote write policy for sunnylink Param updates.
 
 Hardware, calibration and development settings stay local. Sunnylink may
-write follow distance live and stage next-drive brake values. Conflicting or
-unsupported Pre-AP writes are rejected. The active boot snapshot is not
-mutated here; card/interface freeze it at boot.
+stage next-drive brake values. Conflicting or unsupported Pre-AP writes are
+rejected. The active boot snapshot is not mutated here; card/interface
+freeze it at boot.
 """
 from __future__ import annotations
 
@@ -14,8 +14,6 @@ from collections.abc import Iterable
 from openpilot.sunnypilot.mads.helpers import is_mads_required
 
 
-FOLLOW_DISTANCE_MIN = 1
-FOLLOW_DISTANCE_MAX = 7
 STEERING_MODE_MIN = 0
 STEERING_MODE_MAX = 2
 PREAP_MODE_INDEPENDENT = 0
@@ -74,8 +72,9 @@ PREAP_UNSUPPORTED_KEYS = frozenset({
   "MadsUnifiedEngagementMode",
 })
 
-# Dropped with the three-mode Pre-AP lateral picker. Nothing reads these.
+# Older clients may still send these settings.
 RETIRED_KEYS = frozenset({
+  "NAPFollowDistance",
   "NAPLateralEngagementMode",
   "NAPLateralEngagementModeMigrated",
 })
@@ -129,14 +128,6 @@ def evaluate_param_write(key: str, value, caps: dict | None = None, *,
   if key == "Mads" and (mads_required if mads_required is not None else is_mads_required()):
     if not _as_bool(value):
       return WriteDecision(False, "mads_required")
-
-  if key == "NAPFollowDistance":
-    if not tesla_preap:
-      return WriteDecision(False, "unsupported_on_modern")
-    parsed = _as_int(value)
-    if parsed is None or not (FOLLOW_DISTANCE_MIN <= parsed <= FOLLOW_DISTANCE_MAX):
-      return WriteDecision(False, "invalid_follow_distance")
-    return WriteDecision(True)
 
   if tesla_preap and key == "MadsSteeringMode":
     if not _staged_independent(caps, staged_mode):

@@ -14,7 +14,6 @@ from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
-from openpilot.selfdrive.ui.onroad.follow_distance_indicator import FollowDistanceIndicator
 from openpilot.selfdrive.ui.radar.radar_view import RadarHudOverlay, radar_hud_rect
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -190,7 +189,6 @@ class AugmentedRoadView(CameraView):
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
     self._radar_hud = RadarHudOverlay()
-    self._follow_distance = FollowDistanceIndicator()
     self._offroad_label = UnifiedLabel("start the car", 46, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, 255),
                                        alignment=TextAlignment.LEFT,
@@ -230,7 +228,6 @@ class AugmentedRoadView(CameraView):
   def _render(self, rect: rl.Rectangle):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
-      self._follow_distance.reset_offroad()
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
       self._hud_renderer.set_wheel_critical_icon(False)
@@ -282,7 +279,6 @@ class AugmentedRoadView(CameraView):
                                                              alert_to_render.visual_alert == VisualAlert.steerRequired)
     self._hud_renderer.set_wheel_critical_icon(warning and event not in DM_ALERTS)
     self._driver_state_renderer.set_warning(warning and event in DM_ALERTS and (ui_state.status != UIStatus.DISENGAGED or ui_state.always_on_dm))
-    self._follow_distance.render(self._content_rect, alert=alert_to_render is not None)
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
     self._radar_hud.render(radar_hud_rect(self._content_rect))

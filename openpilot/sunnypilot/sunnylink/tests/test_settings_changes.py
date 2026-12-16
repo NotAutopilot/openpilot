@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from openpilot.common.parameterized import parameterized
@@ -224,7 +225,8 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
   def test_preap_vehicle_keys_present(self, schema):
     vs = schema["vehicle_settings"]["tesla"]
     keys = {item["key"] for item in vs.get("items", [])}
-    assert "NAPFollowDistance" in keys
+    assert _find_item(schema, "NAPFollowDistance") is None
+    assert _find_item(schema, "LongitudinalPersonality") is not None
     assert "NAPPedalEnabled" in keys
     assert "NAPPedalCanBus" in keys
     assert "NAPRadarEnabled" in keys
@@ -243,10 +245,7 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
     assert "flash_epas" not in keys
     assert "diagnose_radar" not in keys
 
-  def test_follow_is_live_hardware_needs_cycle(self, schema):
-    follow = _find_item(schema, "NAPFollowDistance")
-    assert follow is not None
-    assert not follow.get("needs_onroad_cycle")
+  def test_preap_hardware_needs_cycle(self, schema):
     for key in ("NAPPedalEnabled", "NAPPedalCanBus", "NAPRadarEnabled", "NAPRadarBehindNosecone"):
       item = _find_item(schema, key)
       assert item is not None, key
@@ -254,31 +253,37 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
       assert "offroad_only" in _flatten_rule_types(item.get("enablement"))
     assert _find_item(schema, "NAPRadarOffset") is None
 
-  def test_hands_on_settings_excluded_from_backup_and_restore(self):
+  def test_hands_on_and_retired_settings_excluded_from_backup_and_restore(self):
     from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
 
     manager = BackupManagerSP()
     manager.params.put_bool("TeslaPreapHandsOnPause", False, block=True)
     manager.params.put("TeslaPreapHandsOnLevel", 2, block=True)
     manager.params.put_bool("TeslaPreapHandsOnMigrated", False, block=True)
-    manager.params.put("NAPFollowDistance", 4, block=True)
+    manager.params.put("LongitudinalPersonality", 0, block=True)
+    # A device upgraded from the seven-distance picker may still have its file.
+    old_distance = Path(manager.params.get_param_path("NAPFollowDistance"))
+    old_distance.write_bytes(b"4")
     backup = manager._collect_config_data()
     assert "TeslaPreapHandsOnPause" not in backup
     assert "TeslaPreapHandsOnLevel" not in backup
     assert "TeslaPreapHandsOnMigrated" not in backup
-    assert "NAPFollowDistance" in backup
+    assert "NAPFollowDistance" not in backup
+    assert "LongitudinalPersonality" in backup
 
-    # Older backups could include both settings. Restore matches keys case-insensitively.
+    # Older backups can contain retired or local-only keys in any casing.
     manager._apply_config({
       "TeslaPreapHandsOnPause": "MQ==",
       "teslapreaphandsonlevel": "Mw==",
       "TeslaPreapHandsOnMigrated": "MQ==",
-      "NAPFollowDistance": "NQ==",
+      "napfollowdistance": "NQ==",
+      "LongitudinalPersonality": "Mg==",
     })
     assert manager.params.get("TeslaPreapHandsOnPause") is False
     assert manager.params.get("TeslaPreapHandsOnLevel") == 2
     assert manager.params.get("TeslaPreapHandsOnMigrated") is False
-    assert manager.params.get("NAPFollowDistance") == 5
+    assert old_distance.read_bytes() == b"4"
+    assert manager.params.get("LongitudinalPersonality") == 2
 
   def test_tools_are_not_schema_keys(self, schema):
     from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import collect_all_keys
@@ -332,7 +337,6 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
 
   def test_mads_full_platforms_excludes_preap_key(self):
     import yaml
-    from pathlib import Path
     macros = yaml.safe_load((Path(__file__).resolve().parents[1] / "settings_ui_src" / "_macros.yaml").read_text())["macros"]
     full = json.dumps(macros["mads_full_platforms"])
     limited = json.dumps(macros["mads_limited_platforms"])

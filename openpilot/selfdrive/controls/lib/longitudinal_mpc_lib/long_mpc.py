@@ -55,7 +55,6 @@ T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 COMFORT_BRAKE = 2.5
 STOP_DISTANCE = 6.0
 MIN_X_LEAD_FACTOR = 0.5
-NAP_T_FOLLOW = (0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9)
 
 # model/radar fusion
 RADAR_RESIDUAL_DECAY_T = 2.0
@@ -74,10 +73,7 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
     raise NotImplementedError("Longitudinal personality not supported")
 
 
-def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard, nap_follow_dist=None):
-  if nap_follow_dist in range(1, len(NAP_T_FOLLOW) + 1):
-    return NAP_T_FOLLOW[nap_follow_dist - 1]
-
+def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
   if personality in (log.LongitudinalPersonality.relaxed, log.LongitudinalPersonality.standard):
     return 1.45
   elif personality==log.LongitudinalPersonality.aggressive:
@@ -221,6 +217,7 @@ def gen_long_ocp():
 class LongitudinalMpc:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
+    self.t_follow = get_T_FOLLOW()
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
     self.reset()
     self.source = LongitudinalPlanSource.cruise
@@ -334,9 +331,8 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard, t_follow=None):
-    if t_follow is None:
-      t_follow = get_T_FOLLOW(personality)
+  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard):
+    self.t_follow = get_T_FOLLOW(personality)
 
     leads_v3 = modelV2.leadsV3 if modelV2 is not None and hasattr(modelV2, 'leadsV3') else ()
     model_lead_one = leads_v3[0] if len(leads_v3) > 0 else None
@@ -363,7 +359,7 @@ class LongitudinalMpc:
     self.params[:,1] = ACCEL_MAX
     self.params[:,2] = np.min(x_obstacles, axis=1)
     self.params[:,3] = np.copy(self.a_prev)
-    self.params[:,4] = t_follow
+    self.params[:,4] = self.t_follow
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()

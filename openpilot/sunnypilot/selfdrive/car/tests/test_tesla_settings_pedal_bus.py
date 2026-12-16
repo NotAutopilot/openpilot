@@ -64,7 +64,6 @@ class TestTeslaSettingsPedalBus(unittest.TestCase):
 
   def test_vehicle_does_not_own_nap_sidebar(self):
     src = TESLA_PY.read_text()
-    self.assertNotIn("NAPFollowDistance", src)
     self.assertNotIn("Radar Settings", src)
     self.assertNotIn("Emergency Disable", src)
     self.assertIn("Cooperative Steering", src)
@@ -72,7 +71,6 @@ class TestTeslaSettingsPedalBus(unittest.TestCase):
   def test_preap_uses_native_status_and_steppers(self):
     src = NAP_PY.read_text()
     self.assertIn("text_item_sp(", src)
-    self.assertIn("NAPParamKeys.FOLLOW_DISTANCE", src)
     self.assertIn("NAPParamKeys.RADAR_OFFSET", src)
     self.assertIn("SectionHeader", src)
     self.assertIn("_page = \"radar\"", src)

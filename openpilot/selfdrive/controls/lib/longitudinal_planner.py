@@ -15,7 +15,6 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (
   LongitudinalPlanSource,
   get_safe_obstacle_distance,
   get_stopped_equivalence_factor,
-  get_T_FOLLOW,
 )
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
@@ -32,7 +31,6 @@ A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 ALLOW_THROTTLE_THRESHOLD = 0.4
 MIN_ALLOW_THROTTLE_SPEED = 2.5
-NAP_FOLLOW_DISTANCE_RANGE = range(1, 8)
 
 # Pre-AP follow-mode accel cap: imported lazily to avoid circular deps
 _preap_follow_cache = None
@@ -79,10 +77,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self._is_preap = (CP.brand == "tesla" and CP.carFingerprint == "TESLA_MODEL_S_PREAP"
                        and CP.openpilotLongitudinalControl and not CP.pcmCruise)
     self._params = Params() if params is None else params
-    self.nap_follow_dist = self._params.get("NAPFollowDistance", return_default=True) if self._is_preap else None
     self.nap_adaptive_accel = self._params.get_bool("NAPAdaptiveAccel") if self._is_preap else False
-    self.active_nap_follow_dist = self.nap_follow_dist if self._is_preap and self.nap_follow_dist in NAP_FOLLOW_DISTANCE_RANGE else None
-    self.t_follow = get_T_FOLLOW(nap_follow_dist=self.active_nap_follow_dist)
     self._frame = 0
     self.allow_throttle = True
 
@@ -99,7 +94,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     LongitudinalPlannerSP.update(self, sm)
     self._frame += 1
     if self._is_preap and self._frame % 20 == 0:
-      self.nap_follow_dist = self._params.get("NAPFollowDistance", return_default=True)
       self.nap_adaptive_accel = self._params.get_bool("NAPAdaptiveAccel")
 
     v_ego = sm['carState'].vEgo
@@ -136,9 +130,6 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     prev_output_a_target = self.output_a_target  # the cruise law's lower bound, before update_targets reseeds it
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
 
-    self.active_nap_follow_dist = self.nap_follow_dist if self._is_preap and self.nap_follow_dist in NAP_FOLLOW_DISTANCE_RANGE else None
-    self.t_follow = get_T_FOLLOW(personality, self.active_nap_follow_dist)
-
     throttle_probs = sm['modelV2'].meta.disengagePredictions.gasPressProbs
     throttle_prob = throttle_probs[1] if len(throttle_probs) > 1 else 1.0
     # VDAS takes acceleration targets literally, so Pre-AP always allows throttle.
@@ -147,10 +138,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality, t_follow=self.t_follow)
+      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(None, sm['radarState'], personality=personality, t_follow=self.t_follow)
+      self.mpc.update(None, sm['radarState'], personality=personality)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -193,7 +184,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       follow_limit = _get_preap_follow_limit(v_ego)
       if follow_limit is not None:
         lead = sm['radarState'].leadOne
-        cap_strength = get_preap_follow_cap_strength(v_ego, lead.dRel, lead.vLead, self.t_follow)
+        cap_strength = get_preap_follow_cap_strength(v_ego, lead.dRel, lead.vLead, self.mpc.t_follow)
         if cap_strength > 0:
           cap = ACCEL_MAX * (1.0 - cap_strength) + follow_limit * cap_strength
           self.output_a_target = min(self.output_a_target, cap)
@@ -222,8 +213,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = bool(self.allow_throttle)
-    longitudinalPlan.napFollowDistance = self.active_nap_follow_dist or 0
-    longitudinalPlan.tFollow = self.t_follow
+    longitudinalPlan.tFollow = self.mpc.t_follow
 
     pm.send('longitudinalPlan', plan_send)
 

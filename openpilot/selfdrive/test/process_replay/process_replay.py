@@ -488,6 +488,7 @@ CONFIGS = [
     proc_name="plannerd",
     pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters"],
     subs=["longitudinalPlan", "driverAssistance"],
+    # Older references may carry the retired NAP gap setting or predate tFollow telemetry.
     ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.solverExecutionTime",
             "longitudinalPlan.napFollowDistance", "longitudinalPlan.tFollow"],
     init_callback=get_car_params_callback,

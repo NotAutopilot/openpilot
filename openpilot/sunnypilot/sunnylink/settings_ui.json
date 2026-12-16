@@ -2379,49 +2379,6 @@
           ]
         },
         {
-          "key": "NAPFollowDistance",
-          "widget": "multiple_button",
-          "title": "Follow Distance",
-          "description": "How far Pre-AP follows a detected lead. 1 is closest, 7 is farthest. Changes apply while driving.",
-          "options": [
-            {
-              "value": 1,
-              "label": "1"
-            },
-            {
-              "value": 2,
-              "label": "2"
-            },
-            {
-              "value": 3,
-              "label": "3"
-            },
-            {
-              "value": 4,
-              "label": "4"
-            },
-            {
-              "value": 5,
-              "label": "5"
-            },
-            {
-              "value": 6,
-              "label": "6"
-            },
-            {
-              "value": 7,
-              "label": "7"
-            }
-          ],
-          "visibility": [
-            {
-              "type": "capability",
-              "field": "tesla_preap",
-              "equals": true
-            }
-          ]
-        },
-        {
           "key": "tesla_preap_longitudinal_path",
           "widget": "info",
           "blocked": true,

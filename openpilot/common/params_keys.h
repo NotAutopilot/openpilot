@@ -260,7 +260,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // absent/false.
     {"NAPForcePreAP", {PERSISTENT | BACKUP, BOOL}},
     {"NAPEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"NAPFollowDistance", {PERSISTENT | BACKUP, INT, "4"}},
     {"NAPPedalEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"NAPPedalCanBus", {PERSISTENT | BACKUP, INT, "2"}},
     {"NAPPedalProfile", {PERSISTENT | BACKUP, INT, "4"}},

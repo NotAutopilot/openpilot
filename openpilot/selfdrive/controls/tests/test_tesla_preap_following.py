@@ -38,11 +38,11 @@ from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPl
 from openpilot.selfdrive.controls.tests.test_following_distance import run_following_distance_simulation
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
+from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs
 from openpilot.selfdrive.test.process_replay.process_replay import get_process_config
 
 
-NAP_FOLLOW_SETTINGS = range(1, 8)
-NAP_FOLLOW_TIMES_S = (0.7, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9)
+Personality = log.LongitudinalPersonality
 FOLLOW_TEST_SPEED_MPS = 25.0
 STOP_DISTANCE_M = 6.0
 FULL_LOOP_DT_S = 0.01
@@ -86,18 +86,9 @@ class _CapturingPubMaster:
     self.message = message
 
 
-class _MutablePlannerParams:
-  def __init__(self, nap_follow_dist, adaptive_accel=False):
-    self.nap_follow_dist = nap_follow_dist
+class _PlannerParams:
+  def __init__(self, adaptive_accel=False):
     self.adaptive_accel = adaptive_accel
-
-  def __bool__(self):
-    return False
-
-  def get(self, key, return_default=False):
-    assert return_default
-    assert key == "NAPFollowDistance"
-    return self.nap_follow_dist
 
   def get_bool(self, key):
     assert key == "NAPAdaptiveAccel"
@@ -109,11 +100,9 @@ class _ConstantAccelerationMpc:
     self.v_solution = speed_mps + acceleration_mps2 * T_IDXS
     self.a_solution = np.full(len(T_IDXS), acceleration_mps2)
     self.j_solution = np.zeros(len(T_IDXS) - 1)
-    self.params = np.zeros((len(T_IDXS), 6))
     self.source = LongitudinalPlanSource.cruise
     self.crash_cnt = 0
     self.solve_time = 0.0
-    self.captured_t_follow = None
 
   @staticmethod
   def set_weights(prev_accel_constraint, personality):
@@ -123,9 +112,8 @@ class _ConstantAccelerationMpc:
   def set_cur_state(speed_mps, acceleration_mps2):
     pass
 
-  def update(self, model_v2, radar_state, personality=log.LongitudinalPersonality.standard, t_follow=None):
-    self.captured_t_follow = t_follow
-    self.params[:, 4] = t_follow
+  def update(self, model_v2, radar_state, personality):
+    self.t_follow = get_T_FOLLOW(personality)
 
 
 def _make_preap_params():
@@ -153,7 +141,7 @@ def _cp_sp():
   return structs.CarParamsSP()
 
 
-def _make_planner_inputs(speed_mps):
+def _make_planner_inputs(speed_mps, personality=Personality.standard):
   radar = messaging.new_message("radarState").radarState
   controls = messaging.new_message("controlsState").controlsState
   selfdrive = messaging.new_message("selfdriveState").selfdriveState
@@ -166,7 +154,7 @@ def _make_planner_inputs(speed_mps):
   model = messaging.new_message("modelV2").modelV2
 
   controls.longControlState = LongCtrlState.pid
-  selfdrive.personality = log.LongitudinalPersonality.standard
+  selfdrive.personality = personality
   car_state.vEgo = speed_mps
   car_state.vCruise = speed_mps * 3.6
   car_control.orientationNED = [0.0, 0.0, 0.0]
@@ -243,7 +231,6 @@ def _empirical_plant_accel(pedal_di: float, v_ego: float) -> float:
 
 def _run_full_closed_loop_following(
     monkeypatch,
-    nap_follow_dist=7,
     grade_compensation_scale=1.0,
     dc_pitch_bias_rad=0.0,
 ):
@@ -262,7 +249,7 @@ def _run_full_closed_loop_following(
   planner_target_mps2 = 0.0
   vdas_target_mps2 = 0.0
 
-  params = _MutablePlannerParams(nap_follow_dist=nap_follow_dist, adaptive_accel=True)
+  params = _PlannerParams(adaptive_accel=True)
   car_params = _make_preap_params()
   car_params.longitudinalActuatorDelay = FULL_LOOP_PLANT_DELAY_S
   planner = LongitudinalPlanner(car_params, _cp_sp(), init_v=speed_mps, params=params)
@@ -292,7 +279,7 @@ def _run_full_closed_loop_following(
     gap_m = lead_distance_m - ego_distance_m
 
     if step % planner_interval_steps == 0:
-      inputs = _make_planner_inputs(float(speed_mps))
+      inputs = _make_planner_inputs(float(speed_mps), Personality.relaxed)
       inputs["carState"].aEgo = float(acceleration_mps2)
       inputs["carState"].vCruise = lead_speed_mps * 3.6
       inputs["carControl"].orientationNED = [0.0, observed_pitch_rad, 0.0]
@@ -365,7 +352,7 @@ def _run_full_closed_loop_following(
 ])
 def test_preap_follow_cap_uses_obstacle_equivalent_distance(lead_speed, obstacle_ratio, expected_strength):
   speed_mps = 30.0
-  t_follow = 1.9
+  t_follow = get_T_FOLLOW(Personality.relaxed)
   lead_distance = _physical_lead_distance(speed_mps, lead_speed, t_follow, obstacle_ratio)
 
   cap_strength = longitudinal_planner.get_preap_follow_cap_strength(
@@ -382,12 +369,12 @@ def test_planner_adaptive_cap_changes_the_delivered_acceleration_for_unequal_spe
   speed_mps = 30.0
   lead_speed_mps = 35.0
   obstacle_ratio = 1.35
-  t_follow = 1.9
-  params = _MutablePlannerParams(nap_follow_dist=7, adaptive_accel=True)
+  t_follow = get_T_FOLLOW(Personality.aggressive)
+  params = _PlannerParams(adaptive_accel=True)
   planner = LongitudinalPlanner(_make_preap_params(), _cp_sp(), init_v=speed_mps, params=params)
   fake_mpc = _ConstantAccelerationMpc(speed_mps, acceleration_mps2=2.0)
   planner.mpc = cast(LongitudinalMpc, fake_mpc)
-  inputs = _make_planner_inputs(speed_mps)
+  inputs = _make_planner_inputs(speed_mps, Personality.aggressive)
   inputs["carState"].vCruise = (speed_mps + 10.0) * 3.6
   lead = inputs["radarState"].leadOne
   lead.present = True
@@ -409,130 +396,81 @@ def test_planner_adaptive_cap_changes_the_delivered_acceleration_for_unequal_spe
   expected_adaptive_limit = open_road_limit * (1.0 - cap_strength) + follow_limit * cap_strength
 
   assert cap_strength == pytest.approx(0.5)
-  assert planner.mpc.captured_t_follow == t_follow
   assert planner.output_a_target == pytest.approx(expected_adaptive_limit)
   assert planner.output_a_target < open_road_limit
 
 
-def test_planner_publishes_the_follow_policy_used_by_mpc():
-  params = _MutablePlannerParams(nap_follow_dist=1)
-  planner = LongitudinalPlanner(_make_preap_params(), _cp_sp(), init_v=FOLLOW_TEST_SPEED_MPS, params=params)
+@pytest.mark.parametrize("brand", ["tesla", "honda"])
+def test_personality_changes_update_mpc_and_published_follow_time_on_the_next_frame(brand):
+  cp = _make_preap_params()
+  if brand == "honda":
+    cp.brand = brand
+    cp.carFingerprint = "HONDA_CIVIC"
+  planner = LongitudinalPlanner(cp, _cp_sp(), init_v=FOLLOW_TEST_SPEED_MPS, params=_PlannerParams())
   inputs = _make_planner_inputs(FOLLOW_TEST_SPEED_MPS)
   publisher = _CapturingPubMaster()
 
-  params.nap_follow_dist = 7
-  planner._frame = 19
-  planner.update(inputs)
-  planner.publish(inputs, publisher)
+  for personality in (Personality.standard, Personality.aggressive, Personality.relaxed):
+    inputs["selfdriveState"].personality = personality
+    planner.update(inputs)
+    planner.publish(inputs, publisher)
 
-  plan = publisher.message.longitudinalPlan
-  assert plan.napFollowDistance == 7
-  assert plan.tFollow == pytest.approx(1.9)
-  assert planner.t_follow == 1.9
-  assert np.all(planner.mpc.params[:, 4] == planner.t_follow)
-  assert plan.tFollow == pytest.approx(planner.t_follow, abs=1e-6)
+    expected = get_T_FOLLOW(personality)
+    assert np.all(planner.mpc.params[:, 4] == expected)
+    assert publisher.message.longitudinalPlan.tFollow == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("nap_follow_dist", [-1, 0, 8])
-def test_invalid_nap_follow_setting_publishes_zero_and_uses_personality(nap_follow_dist):
-  params = _MutablePlannerParams(nap_follow_dist)
-  planner = LongitudinalPlanner(_make_preap_params(), _cp_sp(), init_v=FOLLOW_TEST_SPEED_MPS, params=params)
-  inputs = _make_planner_inputs(FOLLOW_TEST_SPEED_MPS)
-  publisher = _CapturingPubMaster()
+def test_process_replay_compares_acceleration_across_follow_telemetry_versions():
+  reference = messaging.new_message("longitudinalPlan")
+  reference.longitudinalPlan.napFollowDistance = 7
+  current = messaging.new_message("longitudinalPlan")
+  current.longitudinalPlan.tFollow = get_T_FOLLOW(Personality.relaxed)
+  ignored = get_process_config("plannerd").ignore
 
-  planner.update(inputs)
-  planner.publish(inputs, publisher)
-
-  plan = publisher.message.longitudinalPlan
-  assert plan.napFollowDistance == 0
-  assert planner.t_follow == get_T_FOLLOW(log.LongitudinalPersonality.standard)
-  assert np.all(planner.mpc.params[:, 4] == planner.t_follow)
-  assert plan.tFollow == pytest.approx(planner.t_follow, abs=1e-6)
-
-
-def test_non_preap_planner_publishes_zero_and_uses_personality():
-  planner_params = _make_preap_params()
-  planner_params.brand = "honda"
-  planner_params.carFingerprint = "HONDA_CIVIC"
-  planner = LongitudinalPlanner(planner_params, _cp_sp(), init_v=FOLLOW_TEST_SPEED_MPS)
-  inputs = _make_planner_inputs(FOLLOW_TEST_SPEED_MPS)
-  inputs["selfdriveState"].personality = log.LongitudinalPersonality.relaxed
-  publisher = _CapturingPubMaster()
-
-  planner.update(inputs)
-  planner.publish(inputs, publisher)
-
-  plan = publisher.message.longitudinalPlan
-  assert plan.napFollowDistance == 0
-  assert planner.t_follow == get_T_FOLLOW(log.LongitudinalPersonality.relaxed)
-  assert np.all(planner.mpc.params[:, 4] == planner.t_follow)
-  assert plan.tFollow == pytest.approx(planner.t_follow, abs=1e-6)
-
-
-def test_process_replay_ignores_additive_follow_policy_telemetry():
-  ignored_fields = get_process_config("plannerd").ignore
-
-  assert "longitudinalPlan.napFollowDistance" in ignored_fields
-  assert "longitudinalPlan.tFollow" in ignored_fields
-
-
-def test_nap_follow_setting_map_and_physical_gaps_are_strictly_monotonic():
-  actual_follow_times = [get_T_FOLLOW(nap_follow_dist=setting) for setting in NAP_FOLLOW_SETTINGS]
-  physical_gaps = [t_follow * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M for t_follow in actual_follow_times]
-
-  assert actual_follow_times == list(NAP_FOLLOW_TIMES_S)
-  assert np.all(np.diff(physical_gaps) > 0.0)
-
-
-def test_nap_follow_settings_control_monotonic_maneuver_gaps():
-  steady_gaps = [
-    run_following_distance_simulation(
-      FOLLOW_TEST_SPEED_MPS,
-      t_end=80.0,
-      nap_follow_dist=nap_follow_dist,
-    )
-    for nap_follow_dist in NAP_FOLLOW_SETTINGS
-  ]
-  expected_gaps = [
-    t_follow * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
-    for t_follow in NAP_FOLLOW_TIMES_S
+  assert not compare_logs([reference.as_reader()], [current.as_reader()], ignored)
+  current.longitudinalPlan.aTarget = -0.5
+  assert compare_logs([reference.as_reader()], [current.as_reader()], ignored) == [
+    ("change", "longitudinalPlan.aTarget", (0.0, -0.5)),
   ]
 
-  assert steady_gaps == pytest.approx(expected_gaps, abs=0.5)
-  assert np.all(np.diff(steady_gaps) > 0.0)
+
+@pytest.mark.parametrize("personality", [Personality.aggressive, Personality.standard, Personality.relaxed])
+def test_preap_maneuver_settles_at_personality_gap(personality):
+  steady_gap = run_following_distance_simulation(FOLLOW_TEST_SPEED_MPS, t_end=80.0, personality=personality, preap=True)
+  assert steady_gap == pytest.approx(get_T_FOLLOW(personality) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M, abs=0.5)
 
 
-def test_max_follow_setting_recovers_from_a_close_lead_without_closing_first():
+def test_relaxed_personality_recovers_from_a_close_lead_without_closing_first():
   maneuver = Maneuver(
-    "max follow recovery",
+    "relaxed personality recovery",
     duration=60.0,
     initial_speed=FOLLOW_TEST_SPEED_MPS,
     lead_relevancy=True,
     initial_distance_lead=20.0,
     speed_lead_values=[FOLLOW_TEST_SPEED_MPS],
     breakpoints=[0.0],
-    e2e=False,
-    nap_follow_dist=7,
+    personality=Personality.relaxed,
+    preap=True,
   )
 
   valid, output = maneuver.evaluate()
   assert valid
   assert np.min(output[:, 6]) >= 19.5
-  assert output[-1, 6] == pytest.approx(53.5, abs=0.5)
+  desired_gap = get_T_FOLLOW(Personality.relaxed) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
+  assert output[-1, 6] == pytest.approx(desired_gap, abs=0.5)
   assert output[-1, 3] == pytest.approx(FOLLOW_TEST_SPEED_MPS, abs=0.1)
 
 
-def test_max_follow_full_closed_loop_recovers_gap_with_production_fallback(monkeypatch):
-  samples, pedal_samples = _run_full_closed_loop_following(monkeypatch, nap_follow_dist=7)
+def test_relaxed_full_closed_loop_recovers_gap_with_production_fallback(monkeypatch):
+  samples, pedal_samples = _run_full_closed_loop_following(monkeypatch)
   disabled_grade_samples, _ = _run_full_closed_loop_following(
     monkeypatch,
-    nap_follow_dist=7,
     grade_compensation_scale=0.0,
   )
   elapsed_s, gaps_m, speeds_mps, accelerations_mps2, planner_targets_mps2, vdas_targets_mps2, _ = samples.T
   disabled_grade_speeds_mps = disabled_grade_samples[:, 2]
   disabled_grade_accels_mps2 = disabled_grade_samples[:, 3]
-  desired_gap_m = get_T_FOLLOW(nap_follow_dist=7) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
+  desired_gap_m = get_T_FOLLOW(Personality.relaxed) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
   recovery_window = (elapsed_s >= FULL_LOOP_RECOVERY_END_S - 5.0) & (elapsed_s < FULL_LOOP_RECOVERY_END_S)
   grade_window = elapsed_s >= FULL_LOOP_RECOVERY_END_S
   settled_rolling_window = elapsed_s >= FULL_LOOP_ROLLING_RAMP_END_S + FULL_LOOP_GRADE_SETTLING_S
@@ -568,18 +506,14 @@ def test_max_follow_full_closed_loop_recovers_gap_with_production_fallback(monke
 
 
 def test_plant_aligned_full_closed_loop_grade_compensation_holds_speed(monkeypatch):
-  unbiased_samples, _ = _run_full_closed_loop_following(
-    monkeypatch,
-    nap_follow_dist=7,
-  )
+  unbiased_samples, _ = _run_full_closed_loop_following(monkeypatch)
   biased_samples, _ = _run_full_closed_loop_following(
     monkeypatch,
-    nap_follow_dist=7,
     dc_pitch_bias_rad=float(np.deg2rad(2.0)),
   )
   elapsed_s, gaps_m, speeds_mps, accelerations_mps2, _, vdas_targets_mps2, pitches_rad = biased_samples.T
   unbiased_speeds_mps = unbiased_samples[:, 2]
-  desired_gap_m = get_T_FOLLOW(nap_follow_dist=7) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
+  desired_gap_m = get_T_FOLLOW(Personality.relaxed) * FOLLOW_TEST_SPEED_MPS + STOP_DISTANCE_M
   uphill_window = (
     (elapsed_s >= FULL_LOOP_UPHILL_RAMP_END_S + FULL_LOOP_GRADE_SETTLING_S)
     & (elapsed_s < FULL_LOOP_UPHILL_HOLD_END_S)
@@ -621,15 +555,14 @@ def test_vision_only_noisy_lead_following_stays_bounded(monkeypatch):
   v_lead = 22.0
   a_ego = 0.0
   ego_x = 0.0
-  nap_follow_dist = 5
-  lead_x = float(get_T_FOLLOW(nap_follow_dist=nap_follow_dist) * v_ego + STOP_DISTANCE_M)
+  lead_x = float(get_T_FOLLOW(Personality.standard) * v_ego + STOP_DISTANCE_M)
   pedal_di = coast_di(v_ego)
   n_lead_pts = len(ModelConstants.LEAD_T_IDXS)
 
   car_params = _make_preap_params()
   car_params.longitudinalActuatorDelay = FULL_LOOP_PLANT_DELAY_S
   car_params_sp = _cp_sp()
-  params = _MutablePlannerParams(nap_follow_dist=nap_follow_dist, adaptive_accel=True)
+  params = _PlannerParams(adaptive_accel=True)
   planner = LongitudinalPlanner(car_params, car_params_sp, init_v=v_ego, params=params)
   long_control = LongControl(car_params, car_params_sp)
   vdas = VirtualDAS(dt=FULL_LOOP_VDAS_DT_S)
@@ -782,7 +715,7 @@ def test_long_mpc_uses_model_predicted_lead_traj():
       leads[0].prob = model_prob
       leads[0].a = list(lead_a)
 
-    mpc.update(model_v2, radar_state, t_follow=1.5)
+    mpc.update(model_v2, radar_state, personality=Personality.standard)
     return mpc.solution_status, mpc.a_solution.copy(), mpc.params[:, 2].copy()
 
   status_radar, a_radar, obs_radar = _solve(None)

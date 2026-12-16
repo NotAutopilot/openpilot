@@ -10,7 +10,6 @@ from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 DEFAULTS = {
   NAPParamKeys.ADAPTIVE_ACCEL: True,
   NAPParamKeys.PEDAL_ENABLED: False,
-  NAPParamKeys.FOLLOW_DISTANCE: 4,
   NAPParamKeys.PEDAL_CAN_BUS: 2,
   NAPParamKeys.PEDAL_CALIB_DONE: False,
   NAPParamKeys.RADAR_ENABLED: False,
@@ -32,10 +31,6 @@ DEFAULTS = {
 BRAKE_FACTOR_PRESETS = [0.5, 1.0, 1.5, 2.0]
 PEDAL_CAN_BUS_VALUES = [0, 2]
 HANDS_ON_LEVELS = [2, 3]
-
-# Follow distance is a 1..7 enum; values match the tap-spoof step on the stalk.
-FOLLOW_DISTANCE_MIN = 1
-FOLLOW_DISTANCE_MAX = 7
 
 # Radar lateral offset bounds (meters). Added to radar yRel in
 # radar_interface.py. Negative = shift toward left; positive = toward right.

@@ -13,7 +13,7 @@ def desired_follow_distance(v_ego, v_lead, t_follow=None):
     t_follow = get_T_FOLLOW()
   return get_safe_obstacle_distance(v_ego, t_follow) - get_stopped_equivalence_factor(v_lead)
 
-def run_following_distance_simulation(v_lead, t_end=100.0, personality=0, nap_follow_dist=None):
+def run_following_distance_simulation(v_lead, t_end=100.0, personality=0, *, preap=False):
   man = Maneuver(
     '',
     duration=t_end,
@@ -23,7 +23,7 @@ def run_following_distance_simulation(v_lead, t_end=100.0, personality=0, nap_fo
     speed_lead_values=[v_lead],
     breakpoints=[0.],
     personality=personality,
-    nap_follow_dist=nap_follow_dist,
+    preap=preap,
   )
   valid, output = man.evaluate()
   assert valid
