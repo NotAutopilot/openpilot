@@ -44,6 +44,33 @@ def start_selfdrived(monkeypatch):
     yield start
 
 
+def test_preap_stalk_selects_personality_only_on_movement(start_selfdrived, monkeypatch):
+  sd = start_selfdrived(passive=False)
+  personality = log.LongitudinalPersonality
+  sd.personality = personality.standard
+
+  def sample(position, valid=True):
+    cs = car.CarState.new_message(canValid=valid, gearShifter="drive", napStalkFollowDistance=position)
+    monkeypatch.setattr(sd, "data_sample", lambda: cs)
+    sd.step()
+
+  sample(1)
+  assert sd.personality == personality.standard  # First sample is not a turn.
+  for position, expected in ((3, personality.relaxed), (2, personality.standard), (1, personality.aggressive)):
+    sample(position)
+    assert sd.personality == expected
+    assert sd.events.has(EventName.personalityChanged)
+
+  sd.personality = personality.standard  # Screen selection while the dial stays still.
+  for position in (1, 4, 5, 6, 7, 0, 1):
+    sample(position)
+    assert sd.personality == personality.standard
+    assert not sd.events.has(EventName.personalityChanged)
+  sample(2, valid=False)
+  sample(3)
+  assert sd.personality == personality.standard
+
+
 def test_preap_waits_for_card_before_leaving_dashcam(start_selfdrived):
   sd = start_selfdrived(passive=True)
   sd.params.put_bool("NAPEnabled", True, block=True)

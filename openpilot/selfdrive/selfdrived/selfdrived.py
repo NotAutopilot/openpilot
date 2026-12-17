@@ -601,11 +601,20 @@ class SelfdriveD:
     if CS.gearShifter == car.CarState.GearShifter.park and self.mads.enabled:
       self.events.remove(EventName.canBusMissing)
 
-    # Decrement personality on distance button press
     if self.CP.openpilotLongitudinalControl:
-      if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        self.personality = (self.personality - 1) % 3
-        self.params.put('LongitudinalPersonality', self.personality)
+      personality = self.personality
+      if self.CP.carFingerprint == PREAP_FINGERPRINT:
+        # Only a dial movement is a selection. Its parked position at startup
+        # or after CAN reconnect must not overwrite the screen setting.
+        previous, current = self.CS_prev.napStalkFollowDistance, CS.napStalkFollowDistance
+        if (CS.canValid and self.CS_prev.canValid and 1 <= previous <= 7
+            and 1 <= current <= 3 and previous != current):
+          personality = current - 1  # Aggressive, Standard, Relaxed
+      elif any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
+        personality = (personality - 1) % 3
+      if personality != self.personality:
+        self.personality = personality
+        self.params.put('LongitudinalPersonality', personality)
         self.events.add(EventName.personalityChanged)
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
