@@ -9,37 +9,39 @@ from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, Bi
 from openpilot.selfdrive.ui.mici.layouts.settings.nap_script import launch_script, open_pedal_wizard
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS,
+  COOPERATIVE_STEERING,
   FLASH_EPAS_INSTRUCTIONS,
   HANDS_ON_LEVELS,
+  HANDS_ON_PAUSE,
   PEDAL_CAN_BUS_VALUES,
   RADAR_OFFSET_MAX,
   RADAR_OFFSET_MIN,
   RESTORE_EPAS_INSTRUCTIONS,
+  clear_conflicting_steering_modes,
+  development_settings_available,
+  development_settings_enabled,
   pedal_calibration_entry_enabled,
+  set_steering_mode,
 )
 
 from openpilot.selfdrive.ui.radar.radar_view import RadarMonitorDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 
-def _hands_on_pause_available() -> bool:
-  return ui_state.CP_SP is not None and bool(getattr(ui_state.CP_SP, "madsHandsOnPauseAvailable", False))
-
-
-def _hands_on_pause_enabled() -> bool:
-  return ui_state.is_offroad() and _hands_on_pause_available()
-
-
-def _hands_on_level_enabled() -> bool:
-  return _hands_on_pause_enabled() and ui_state.params.get_bool("TeslaPreapHandsOnPause")
-
-
 class DevelopmentSettingsLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
-    hands_on_pause = BigParamControl("hands-on pause", "TeslaPreapHandsOnPause")
-    hands_on_pause.set_value("next drive")
-    hands_on_pause.set_enabled(_hands_on_pause_enabled)
+    hands_on_pause = BigToggle(
+      "hands-on pause", "next drive", ui_state.params.get_bool(HANDS_ON_PAUSE),
+      toggle_callback=lambda checked: hands_on_pause.set_checked(set_steering_mode(HANDS_ON_PAUSE, checked)),
+    )
+    cooperative_steering = BigToggle(
+      "cooperative steering", "next drive", ui_state.params.get_bool(COOPERATIVE_STEERING),
+      toggle_callback=lambda checked: cooperative_steering.set_checked(set_steering_mode(COOPERATIVE_STEERING, checked)),
+      description="steering assistance yields to light steering input. turn off hands-on pause first.",
+    )
+    hands_on_pause.set_enabled(lambda: development_settings_enabled() and not ui_state.params.get_bool(COOPERATIVE_STEERING))
+    cooperative_steering.set_enabled(lambda: development_settings_enabled() and not ui_state.params.get_bool(HANDS_ON_PAUSE))
     hands_on_level = BigMultiValueParamToggle(
       "hands-on level",
       "TeslaPreapHandsOnLevel",
@@ -47,22 +49,23 @@ class DevelopmentSettingsLayoutMici(NavScroller):
       labels=[str(level) for level in HANDS_ON_LEVELS],
       default_value=2,
     )
-    hands_on_level.set_enabled(_hands_on_level_enabled)
-    self._scroller.add_widgets([hands_on_pause, hands_on_level])
+    hands_on_level.set_enabled(lambda: hands_on_pause.enabled and ui_state.params.get_bool(HANDS_ON_PAUSE))
+    self._scroller.add_widgets([hands_on_pause, cooperative_steering, hands_on_level])
 
   def _update_state(self):
-    if self.enabled and not _hands_on_pause_enabled():
+    if self.enabled and not development_settings_enabled():
       self.dismiss()
     super()._update_state()
 
 
 def _open_development_settings() -> None:
-  if not _hands_on_pause_enabled():
+  if not development_settings_enabled():
     return
 
   def confirm() -> None:
     # The level control can repair a stale value on construction. Only create it after confirmation.
-    if _hands_on_pause_enabled():
+    if development_settings_enabled():
+      clear_conflicting_steering_modes()
       gui_app.push_widget(DevelopmentSettingsLayoutMici())
 
   arrow = gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 55)
@@ -322,8 +325,8 @@ class NAPLayoutMici(NavScroller):
     restore_epas_btn.set_enabled(ui_state.is_offroad)
 
     development_btn = BigButton("development settings", "open")
-    development_btn.set_visible(_hands_on_pause_available)
-    development_btn.set_enabled(_hands_on_pause_enabled)
+    development_btn.set_visible(development_settings_available)
+    development_btn.set_enabled(development_settings_enabled)
     development_btn.set_click_callback(_open_development_settings)
 
     self._scroller.add_widgets([

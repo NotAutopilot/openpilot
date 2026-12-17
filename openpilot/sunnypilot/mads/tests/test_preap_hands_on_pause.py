@@ -5,9 +5,9 @@ from typing import Any, cast
 from openpilot.cereal import custom, log
 from opendbc.car import structs
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
-from openpilot.selfdrive.selfdrived.events import Events
+from openpilot.selfdrive.selfdrived.events import ET, Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.sunnypilot.mads.mads import HANDS_ON_RESUME_US, LATERAL_MISMATCH_MAX_COUNT, ModularAssistiveDrivingSystem
+from openpilot.sunnypilot.mads.mads import COOP_GRANT_TIMEOUT_US, HANDS_ON_RESUME_US, LATERAL_MISMATCH_MAX_COUNT, ModularAssistiveDrivingSystem
 
 State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 EventName = log.OnroadEvent.EventName
@@ -103,6 +103,7 @@ def _disengage(mads):
 def _step_mads(mads, sd, cs, *, allowed=True, inhibited=False, panda_valid=True, enable=False, override=False):
   ps = _panda(inhibited)
   ps.controlsAllowedLateral = allowed
+  ps.safetyParam = sd.CP.safetyConfigs[0].safetyParam
   sd.sm = FakeSM([ps], panda_valid=panda_valid)
   sd.events.clear()
   sd.events_sp.clear()
@@ -116,6 +117,94 @@ def _step_mads(mads, sd, cs, *, allowed=True, inhibited=False, panda_valid=True,
 
 
 class TestPreAPHandsOnPause(unittest.TestCase):
+  def test_coop_waits_for_new_grant_before_engage_or_chime(self):
+    mads, sd = make_mads(hands_on=False, safety_param=128)
+    _disengage(mads)
+    cs = FakeCS()
+    ps = _panda(False)
+    ps.safetyParam = 128
+    sd.sm = FakeSM([ps], panda_updated=False)
+    sd.events_sp.add(EventNameSP.lkasEnable)
+    mads.update(cs)
+    self.assertEqual(mads.state_machine.state, State.disabled)
+    self.assertFalse(mads.enabled or mads.active)
+    self.assertFalse(sd.events_sp.has(EventNameSP.lkasEnable))
+    for _ in range(15):
+      _step_mads(mads, sd, cs, allowed=False)
+      self.assertFalse(mads.enabled or mads.active)
+    self.assertNotIn(ET.ENABLE, sd.state_machine.current_alert_types)
+    _step_mads(mads, sd, cs)
+    self.assertTrue(mads.enabled and mads.active)
+    self.assertEqual(mads.state_machine.state, State.enabled)
+    self.assertTrue(sd.events_sp.has(EventNameSP.lkasEnable))
+    _step_mads(mads, sd, cs, allowed=False)
+    self.assertFalse(mads.enabled or mads.active)
+    _step_mads(mads, sd, cs)
+    self.assertFalse(mads.enabled or mads.active)
+
+  def test_coop_late_grant_needs_new_pull(self):
+    from unittest.mock import patch
+    mads, sd = make_mads(hands_on=False, safety_param=128)
+    _disengage(mads)
+    cs = FakeCS()
+    with patch("openpilot.sunnypilot.mads.mads._mono_us", return_value=0) as clock:
+      _step_mads(mads, sd, cs, allowed=False, enable=True)
+      clock.return_value = COOP_GRANT_TIMEOUT_US
+      _step_mads(mads, sd, cs)
+      self.assertTrue(sd.events_sp.has(EventNameSP.controlsMismatchLateral))
+      self.assertFalse(mads.enabled or mads.active)
+      sd.events.add(EventName.buttonEnable)
+      sd.events_sp.clear()
+      mads.update(cs)
+      self.assertFalse(mads.enabled or mads.active)
+      _step_mads(mads, sd, cs, enable=True)
+      self.assertTrue(mads.active)
+
+  def test_coop_pending_pull_is_revoked_before_grant(self):
+    for reason in ("cancel", "stale", "takeover", "door", "no_entry"):
+      with self.subTest(reason=reason):
+        mads, sd = make_mads(hands_on=False, safety_param=128)
+        _disengage(mads)
+        _step_mads(mads, sd, FakeCS(), allowed=False, enable=True)
+        cs = FakeCS(door_open=reason == "door")
+        cs.steeringDisengage = reason == "takeover"
+        sd.sm.panda_valid = reason != "stale"
+        if reason == "cancel":
+          sd.events_sp.add(EventNameSP.lkasDisable)
+        if reason == "no_entry":
+          sd.events.add(EventName.bigModelLoading)
+        mads.update(cs)
+        _step_mads(mads, sd, FakeCS())
+        self.assertFalse(mads.enabled or mads.active)
+
+  def test_cooperative_takeover_is_a_hard_disable_not_a_pause(self):
+    for reason in ("host", "panda", "stale", "mode", "inhibit"):
+      with self.subTest(reason=reason):
+        mads, sd = make_mads(hands_on=False, safety_param=128)
+        ps = _panda(False)
+        ps.safetyParam = 128
+        sd.sm = FakeSM([ps])
+        cs = FakeCS(hands_on_level=1, steering_pressed=True)
+        mads.update(cs)
+        self.assertTrue(mads.active)
+        cs.steeringDisengage = reason == "host"
+        ps.controlsAllowedLateral = reason != "panda"
+        ps.safetyParam = 0 if reason == "mode" else 128
+        ps.steeringControlInhibited = reason == "inhibit"
+        sd.sm.panda_valid = reason != "stale"
+        mads.update(cs)
+        self.assertTrue(sd.events_sp.has(EventNameSP.lkasDisable))
+        self.assertFalse(mads.enabled)
+        self.assertFalse(sd.events_sp.has(EventNameSP.silentLkasDisable))
+        sd.events_sp.clear()
+        cs.steeringDisengage = False
+        ps.safetyParam = 128
+        ps.steeringControlInhibited = False
+        ps.controlsAllowedLateral = True
+        sd.sm.panda_valid = True
+        mads.update(cs)
+        self.assertFalse(mads.enabled)
+
   def test_hands_on_level_pauses_not_steering_pressed(self):
     mads, sd = make_mads()
     cs = FakeCS(hands_on_level=0, steering_pressed=True)

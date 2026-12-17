@@ -119,6 +119,25 @@ def test_paused_or_stale_panda_revokes_steer_even_with_active_cruise():
     daemon.CI.CC.set_panda_steer_allowed.assert_called_with(expected)
 
 
+def test_coop_requires_matching_panda_mode_and_lateral_permission():
+  daemon = Car.__new__(Car)
+  daemon.initialized_prev = True
+  daemon.CI = MagicMock()
+  daemon.CI.CP = CarParams(carFingerprint=CAR.TESLA_MODEL_S_PREAP, safetyConfigs=[{"safetyModel": "teslaPreap", "safetyParam": 129}])
+  daemon.CI.apply.return_value = (None, [])
+  daemon.radar_donor_vin = None
+  daemon.pm = MagicMock()
+  daemon.sm = MagicMock()
+  daemon.can_log_mono_time = 0
+  ps = log.PandaState.new_message(safetyModel="teslaPreap", controlsAllowed=True)
+  daemon.sm.__getitem__.return_value = [ps]
+  for param, lateral, allowed in ((1, True, False), (129, False, False), (129, True, True)):
+    ps.safetyParam = param
+    ps.controlsAllowedLateral = lateral
+    daemon.controls_update(car.CarState(canValid=True), car.CarControl(latActive=True), custom.CarControlSP())
+    daemon.CI.CC.set_panda_steer_allowed.assert_called_with(allowed)
+
+
 def test_nap_force_preap_false_does_not_force_unrecognized_can(monkeypatch):
   CI = _startup(_Params({"NAPForcePreAP": False}), monkeypatch, _UNRECOGNIZED, skip_fw_query_env="1")
   assert CI.CP.carFingerprint != CAR.TESLA_MODEL_S_PREAP

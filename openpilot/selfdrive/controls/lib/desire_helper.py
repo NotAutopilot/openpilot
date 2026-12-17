@@ -1,5 +1,7 @@
 import math
 
+from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
+from opendbc.car.tesla.values import STEER_THRESHOLD
 from openpilot.cereal import log, custom
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
@@ -66,6 +68,7 @@ class DesireHelper:
     # Lever history is independent of lane-change state. Resetting it would
     # turn a held lever into a second tap.
     self.prev_turn_lever = 0
+    self._nudge_released = False
 
     # Includes the lane change currently armed or in progress.
     self.queued_changes = 0
@@ -77,6 +80,7 @@ class DesireHelper:
     # nap-dev lane change for the Pre-AP car, sunnypilot auto lane change for
     # everything else.
     self._preap = CP is not None and CP.carFingerprint == "TESLA_MODEL_S_PREAP"
+    self._cooperative = self._preap and preap_cooperative_steering(CP)
     self.turn_frames = 0
     self.turn_repulse = 98
 
@@ -95,6 +99,10 @@ class DesireHelper:
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+
+    # The press signal is debounced. A correction already in progress when
+    # we arm must not become consent a few frames later.
+    released = not carstate.steeringPressed and abs(carstate.steeringTorque) <= STEER_THRESHOLD
 
     # The indicator lamp stays on while openpilot drives it, so driver taps
     # must be detected from the physical lever. The lever is a level signal and
@@ -116,7 +124,13 @@ class DesireHelper:
     else:
       just_cancelled = False
       if self.lane_change_state != LaneChangeState.off:
-        if opposite_direction_tap:
+        # A deliberate countersteer withdraws the whole request, including
+        # queued changes. The controller still yields as the model recenters.
+        opposing = self._cooperative and self.steering_pressed and (
+          (self.lane_change_direction == LaneChangeDirection.left and carstate.steeringTorque < -1.0) or
+          (self.lane_change_direction == LaneChangeDirection.right and carstate.steeringTorque > 1.0)
+        )
+        if opposite_direction_tap or opposing:
           self._reset()
           just_cancelled = True
         elif same_direction_tap:
@@ -131,15 +145,22 @@ class DesireHelper:
         # Start a fresh arming window. The first tap queues one change.
         self.arm_timer = 0.0
         self.queued_changes = 1
+        self._nudge_released = released
 
       # LaneChangeState.preLaneChange
       elif self.lane_change_state == LaneChangeState.preLaneChange:
-        torque_applied = self.steering_pressed and \
+        torque_applied = self._nudge_released and self.steering_pressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
 
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
+
+        # A blocked or wrong-direction press is spent, not deferred consent.
+        if carstate.steeringPressed:
+          self._nudge_released = False
+        elif released:
+          self._nudge_released = True
 
         self.arm_timer += DT_MDL
 
@@ -174,6 +195,7 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_ll_prob = 1.0
             self.arm_timer = 0.0
+            self._nudge_released = released
           else:
             # Nothing left — full reset so the toast clears and no ALC re-arms.
             self._reset()

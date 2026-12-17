@@ -257,6 +257,7 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
     from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
 
     manager = BackupManagerSP()
+    manager.params.put_bool("TeslaPreapCooperativeSteering", False, block=True)
     manager.params.put_bool("TeslaPreapHandsOnPause", False, block=True)
     manager.params.put("TeslaPreapHandsOnLevel", 2, block=True)
     manager.params.put_bool("TeslaPreapHandsOnMigrated", False, block=True)
@@ -265,6 +266,7 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
     old_distance = Path(manager.params.get_param_path("NAPFollowDistance"))
     old_distance.write_bytes(b"4")
     backup = manager._collect_config_data()
+    assert "TeslaPreapCooperativeSteering" not in backup
     assert "TeslaPreapHandsOnPause" not in backup
     assert "TeslaPreapHandsOnLevel" not in backup
     assert "TeslaPreapHandsOnMigrated" not in backup
@@ -273,12 +275,14 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
 
     # Older backups can contain retired or local-only keys in any casing.
     manager._apply_config({
+      "teslapreapcooperativesteering": "MQ==",
       "TeslaPreapHandsOnPause": "MQ==",
       "teslapreaphandsonlevel": "Mw==",
       "TeslaPreapHandsOnMigrated": "MQ==",
       "napfollowdistance": "NQ==",
       "LongitudinalPersonality": "Mg==",
     })
+    assert manager.params.get("TeslaPreapCooperativeSteering") is False
     assert manager.params.get("TeslaPreapHandsOnPause") is False
     assert manager.params.get("TeslaPreapHandsOnLevel") == 2
     assert manager.params.get("TeslaPreapHandsOnMigrated") is False

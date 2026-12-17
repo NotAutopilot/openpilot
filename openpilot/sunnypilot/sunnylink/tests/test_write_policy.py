@@ -36,6 +36,7 @@ def test_modern_steering_mode_allowed():
 
 def test_hands_on_settings_are_always_local_only():
   writes = {
+    "TeslaPreapCooperativeSteering": (True, False),
     "TeslaPreapHandsOnPause": (True, False),
     "TeslaPreapHandsOnLevel": (1, 2, 3),
     "TeslaPreapHandsOnMigrated": (True, False),

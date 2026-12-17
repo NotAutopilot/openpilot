@@ -18,10 +18,11 @@ STEERING_MODE_MIN = 0
 STEERING_MODE_MAX = 2
 PREAP_MODE_INDEPENDENT = 0
 
-# Hands-On Pause requires the on-device development warning.
+# Both Pre-AP steering options require the on-device development warning.
 # NAPBrakeFactor is not registered; keep the name here so hostile remote
 # writes still fail closed.
 PREAP_LOCAL_ONLY_KEYS = frozenset({
+  "TeslaPreapCooperativeSteering",
   "TeslaPreapHandsOnPause",
   "TeslaPreapHandsOnLevel",
   "TeslaPreapHandsOnMigrated",

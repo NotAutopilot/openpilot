@@ -19,6 +19,7 @@ from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.tesla.values import CAR
+from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_UNSET
@@ -374,6 +375,8 @@ class Car:
           pandas[0].safetyModel == car.CarParams.SafetyModel.teslaPreap and
           (pandas[0].controlsAllowed or pandas[0].controlsAllowedLateral) and not pandas[0].steeringControlInhibited
         )
+        if steer_allowed and preap_cooperative_steering(self.CI.CP):
+          steer_allowed = pandas[0].safetyParam == self.CI.CP.safetyConfigs[0].safetyParam and pandas[0].controlsAllowedLateral
         cc.set_panda_steer_allowed(steer_allowed)
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       can_sends = list(can_sends)
