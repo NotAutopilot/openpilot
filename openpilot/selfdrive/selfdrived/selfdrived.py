@@ -112,6 +112,10 @@ class SelfdriveD:
     self.car_state_sp_sock = messaging.sub_sock('carStateSP', conflate=True)
     self.cs_fresh = False
     self.cs_sp_fresh = False
+    self._preap_pedal = (self.CP.brand == "tesla" and self.CP.carFingerprint == PREAP_FINGERPRINT
+                         and self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise)
+    self._pedal_messages_valid = False
+    self._pedal_enable_blocked = False
 
     ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan'] + ['modelDataV2SP', 'longitudinalPlanSP']
     if SIMULATION:
@@ -215,6 +219,13 @@ class SelfdriveD:
     self.events.clear()
     self.events_sp.clear()
 
+    if self._preap_pedal:
+      # Neither a cached state nor an invalid low can rearm a rejected request.
+      if not (self.initialized and not self.CP.passive and self.cs_fresh and self._pedal_messages_valid and CS.canValid and not CS.canTimeout):
+        self._pedal_enable_blocked = True
+      elif not CS.enableLongControl:
+        self._pedal_enable_blocked = False
+
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
@@ -313,17 +324,14 @@ class SelfdriveD:
       radar_fault = radar_state_has_fault(self.sm['radarState']) if self._preap_radar_present else False
       car_events_sp = self.car_events_sp.update(
         CS, self.events, self.CS_SP if self.cs_sp_fresh else None,
-        radar_fault=radar_fault,
+        radar_fault=radar_fault, allow_pedal_enable=not self._pedal_enable_blocked,
       ).to_msg()
       self.events_sp.add_from_msg(car_events_sp)
 
       # Tesla Pre-AP lat/long engage and disengage prompts. Long follows
       # enableLongControl (stalk/brake intent), not interceptor handshake
       # and not gas override. Override keeps enableLongControl true.
-      if (self.CP.brand == "tesla"
-          and self.CP.carFingerprint == "TESLA_MODEL_S_PREAP"
-          and self.CP.openpilotLongitudinalControl
-          and not self.CP.pcmCruise):
+      if self._preap_pedal:
         pedal_long_active = bool(CS.cruiseState.enabled and getattr(CS, 'pedalLongActive', False))
         chimes, self.prev_preap_chimes = update_preap_chimes(
           lat_engaged=bool(CS.cruiseState.enabled),
@@ -359,12 +367,8 @@ class SelfdriveD:
       # Disable on rising edge of accelerator or brake. Also disable on brake when speed > 0
       # Pre-AP pedal: NAP FSM drops long on brake and keeps lat. Generic pedalPressed
       # USER_DISABLE would also kill OP. Real brakePressed still feeds FCW/regen/MADS.
-      preap_pedal = (self.CP.brand == "tesla"
-                     and self.CP.carFingerprint == "TESLA_MODEL_S_PREAP"
-                     and self.CP.openpilotLongitudinalControl
-                     and not self.CP.pcmCruise)
       gas_pressed = CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator
-      brake_pressed = (not preap_pedal) and CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)
+      brake_pressed = (not self._preap_pedal) and CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)
       regen_pressed = CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)
       if gas_pressed or brake_pressed or regen_pressed:
         self.events.add(EventName.pedalPressed)
@@ -552,10 +556,8 @@ class SelfdriveD:
       # Check for mismatch between openpilot and car's PCM.
       # Pedal Pre-AP: cruiseState.enabled is lateral (first pull). Compare
       # enableLongControl so lat-only does not look like a stuck PCM.
-      preap_pedal = (self.CP.brand == "tesla" and self.CP.carFingerprint == "TESLA_MODEL_S_PREAP"
-                     and self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise)
-      effective_pcm_cruise = self.CP.pcmCruise or preap_pedal
-      pcm_on = bool(getattr(CS, "enableLongControl", False)) if preap_pedal else CS.cruiseState.enabled
+      effective_pcm_cruise = self.CP.pcmCruise or self._preap_pedal
+      pcm_on = bool(CS.enableLongControl) if self._preap_pedal else CS.cruiseState.enabled
       cruise_mismatch = pcm_on and (not self.enabled or not effective_pcm_cruise)
       self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
       if self.cruise_mismatch_counter > int(6. / DT_CTRL):
@@ -619,14 +621,21 @@ class SelfdriveD:
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
 
+    # carState can lead the latched carStateSP intent. Remember a refusal even
+    # if the intent isn't here yet, using the same final events as StateMachine.
+    if self._preap_pedal and CS.enableLongControl and not self.enabled and self.events.contains(ET.NO_ENTRY):
+      self._pedal_enable_blocked = True
+
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
     self.cs_fresh = _car_state is not None
     _car_state_sp = messaging.recv_one_or_none(self.car_state_sp_sock)
     self.cs_sp_fresh = _car_state_sp is not None
-    if self.cs_sp_fresh:
+    if _car_state_sp is not None:
       self.CS_SP = _car_state_sp.carStateSP
+    if self._preap_pedal:
+      self._pedal_messages_valid = _car_state is not None and _car_state.valid and (_car_state_sp is None or _car_state_sp.valid)
 
     self.sm.update(0)
 

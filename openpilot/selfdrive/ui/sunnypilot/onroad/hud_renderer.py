@@ -16,6 +16,7 @@ from openpilot.selfdrive.ui.sunnypilot.onroad.smart_cruise_control import SmartC
 from openpilot.selfdrive.ui.sunnypilot.onroad.turn_signal import TurnSignalController
 from openpilot.selfdrive.ui.sunnypilot.onroad.circular_alerts import CircularAlertsRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_renderer import SpeedRenderer
+from openpilot.selfdrive.ui.sunnypilot.onroad.preap_speed import read_preap_speed
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG, FONT_SIZES, COLORS, CRUISE_DISABLED_CHAR
 from openpilot.system.ui.lib.application import gui_app
@@ -46,6 +47,8 @@ class HudRendererSP(HudRenderer):
 
   def _update_state(self) -> None:
     if not ui_state.received_since_started("carState"):
+      if read_preap_speed(ui_state).applies:
+        self.is_cruise_available = True
       return
 
     if ui_state.CP_SP is not None:
@@ -54,6 +57,8 @@ class HudRendererSP(HudRenderer):
     self.speed_cluster = ui_state.sm['carState'].cruiseState.speedCluster * self.speed_conv
 
     super()._update_state()
+    if read_preap_speed(ui_state).applies:
+      self.is_cruise_available = True
     self.road_name_renderer.update()
     self.speed_limit_renderer.update()
     self.smart_cruise_control_renderer.update()
@@ -73,6 +78,11 @@ class HudRendererSP(HudRenderer):
     self.show_icbm_status = self.icbm_active_counter > 0
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
+    preap = read_preap_speed(ui_state)
+    if preap.applies:
+      self._draw_preap_max(rect, preap)
+      return
+
     long_plan_sp = ui_state.sm['longitudinalPlanSP']
     long_override = ui_state.sm['carControl'].cruiseControl.override
     self._get_icbm_status()
@@ -123,6 +133,47 @@ class HudRendererSP(HudRenderer):
       FONT_SIZES.set_speed,
       0,
       set_speed_color,
+    )
+
+  def _draw_preap_max(self, rect: rl.Rectangle, display) -> None:
+    """Saved MAX in the existing set-speed box. Does not move or cover the speedometer."""
+    set_speed_width = UI_CONFIG.set_speed_width_metric if ui_state.is_metric else UI_CONFIG.set_speed_width_imperial
+    x = rect.x + 60 + (UI_CONFIG.set_speed_width_imperial - set_speed_width) // 2
+    y = rect.y + 45
+    set_speed_rect = rl.Rectangle(x, y, set_speed_width, UI_CONFIG.set_speed_height)
+    rl.draw_rectangle_rounded(set_speed_rect, 0.35, 10, COLORS.BLACK_TRANSLUCENT)
+    rl.draw_rectangle_rounded_lines_ex(set_speed_rect, 0.35, 10, 6, COLORS.BORDER_TRANSLUCENT)
+
+    if display.grey:
+      label_color = number_color = COLORS.GREY
+    else:
+      label_color = COLORS.ENGAGED
+      number_color = COLORS.WHITE
+
+    caption = display.caption(tr("MAX"))
+    caption_size = 40
+    max_width = set_speed_width - 16
+    caption_width = measure_text_cached(self._font_semi_bold, caption, caption_size).x
+    while caption_size > 24 and caption_width > max_width:
+      caption_size -= 2
+      caption_width = measure_text_cached(self._font_semi_bold, caption, caption_size).x
+    rl.draw_text_ex(
+      self._font_semi_bold,
+      caption,
+      rl.Vector2(x + (set_speed_width - caption_width) / 2, y + 27),
+      caption_size,
+      0,
+      label_color,
+    )
+
+    speed_text_width = measure_text_cached(self._font_bold, display.prominent, FONT_SIZES.set_speed).x
+    rl.draw_text_ex(
+      self._font_bold,
+      display.prominent,
+      rl.Vector2(x + (set_speed_width - speed_text_width) / 2, y + 77),
+      FONT_SIZES.set_speed,
+      0,
+      number_color,
     )
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:

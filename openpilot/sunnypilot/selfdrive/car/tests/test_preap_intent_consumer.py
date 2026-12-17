@@ -150,9 +150,27 @@ class TestPreAPIntentConsumer(unittest.TestCase):
     events = Events()
     cs = structs.CarState()
     cse.update(cs, events, record(0))
+    cs.enableLongControl = True
     events_sp = cse.update(cs, events, record(1, Lateral.mainCruiseRequest, Longitudinal.enable))
     self.assertTrue(events_sp.has(EventNameSP.lkasEnable))
     self.assertTrue(events.has(EventName.buttonEnable))
+
+  def test_early_pedal_enable_is_consumed_without_blocking_lateral_or_cancel(self):
+    cp = structs.CarParams(brand="tesla", carFingerprint="TESLA_MODEL_S_PREAP", openpilotLongitudinalControl=True, pcmCruise=False)
+    cse = CarSpecificEventsSP(cp, structs.CarParamsSP())
+    cs = structs.CarState()
+    cse.update(cs, self.events, record(0))
+    early = record(1, Lateral.mainCruiseRequest, Longitudinal.enable)
+    lateral = cse.update(cs, self.events, early)
+    self.assertTrue(lateral.has(EventNameSP.lkasEnable))
+    self.assertFalse(self.events.has(EventName.buttonEnable))
+
+    cs.enableLongControl = True
+    cse.update(cs, self.events, early)
+    self.assertFalse(self.events.has(EventName.buttonEnable))
+    cs.enableLongControl = False
+    cse.update(cs, self.events, record(2, lon=Longitudinal.disable), allow_pedal_enable=False)
+    self.assertTrue(self.events.has(EventName.buttonCancel))
 
   def test_unaligned_none_does_not_act(self):
     CP = structs.CarParams()
@@ -268,7 +286,8 @@ class TestPreAPIntentConsumer(unittest.TestCase):
     cs.engagement.cruiseEnabled = True
     cs.engagement.enableLongControl = True
     cs.engagement.pedal_speed_kph = 72.0
-    cs.engagement.stalk_pull_time_ms = 1500
+    cs.engagement.target_speed_initialized = True
+    cs.engagement.stalk_pull_time_ms = 1250
     cs.engagement.prev_stalk_pull_time_ms = 1000
     cs.engagement.pending_enable = True
     cs._epas_hands = 2
@@ -357,11 +376,12 @@ class TestPreAPIntentConsumer(unittest.TestCase):
     CP_SP.flags = int(TeslaFlagsSP.PREAP_HANDS_ON_PAUSE)
     cs = PreAPCarState(CP, CP_SP)
     cs.engagement.enableDoublePull = True
-    cs.engagement.double_pull_window_ms = 750
+    cs.engagement.double_pull_window_ms = 400
     cs._epas_hands = 2
     cs.engagement.cruiseEnabled = True
     cs.engagement.enableLongControl = True
     cs.engagement.pedal_speed_kph = 64.0
+    cs.engagement.target_speed_initialized = True
     cs.engagement.process_buttons(
       CruiseButtons.MAIN, CruiseButtons.IDLE, 2000, 20.0, "KPH", True, True, True, False,
     )
@@ -369,21 +389,22 @@ class TestPreAPIntentConsumer(unittest.TestCase):
     self.assertTrue(cs.engagement.enableLongControl)
     self.assertAlmostEqual(cs.engagement.pedal_speed_kph, 64.0)
 
-    cs.engagement.enableLongControl = False
-    cs.engagement.pedal_speed_kph = 0.0
     cs.engagement.process_buttons(
-      CruiseButtons.MAIN, CruiseButtons.IDLE, 2800, 20.0, "KPH", True, True, True, False,
+      CruiseButtons.IDLE, CruiseButtons.MAIN, 2100, 20.0, "KPH", True, True, True, True,
+    )
+    cs.engagement.process_buttons(
+      CruiseButtons.MAIN, CruiseButtons.IDLE, 2250, 20.0, "KPH", True, True, True, False,
     )
     self.assertTrue(cs.engagement.cruiseEnabled)
     self.assertFalse(cs.engagement.enableLongControl)
-    self.assertEqual(cs.engagement.pedal_speed_kph, 0.0)
+    self.assertAlmostEqual(cs.engagement.pedal_speed_kph, 64.0)
 
     cs._epas_hands = 0
     cs.engagement.process_buttons(
-      CruiseButtons.IDLE, CruiseButtons.IDLE, 2800, 20.0, "KPH", True, True, True, False,
+      CruiseButtons.IDLE, CruiseButtons.MAIN, 2350, 20.0, "KPH", True, True, True, False,
     )
     cs.engagement.process_buttons(
-      CruiseButtons.MAIN, CruiseButtons.IDLE, 2800 + PREAP_HANDS_ON_RESUME_MS - 1,
+      CruiseButtons.MAIN, CruiseButtons.IDLE, 2350 + PREAP_HANDS_ON_RESUME_MS - 1,
       20.0, "KPH", True, True, True, False,
     )
     self.assertTrue(cs.engagement.cruiseEnabled)
@@ -445,7 +466,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.sp = CarSpecificEventsSP(self.CP, self.CP_SP)
     self.adapter = PreAPCarState(self.CP, self.CP_SP)
     self.adapter.engagement.enableDoublePull = True
-    self.adapter.engagement.double_pull_window_ms = 750
+    self.adapter.engagement.double_pull_window_ms = 400
     seed = structs.CarStateSP()
     self.adapter._publish_mads_intent(seed)
     self.cs_sp = convert_to_capnp(seed)
@@ -456,6 +477,8 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.op_sm = OPStateMachine()
     self.accelerator = AcceleratorEvents()
     self.cc = structs.CarControl()
+    self.button = CruiseButtons.IDLE
+    self.time_ms = 0
     self.cs_prev = self._cs()
     self.chimes_prev = PreAPChimeState()
     self.sd = SimpleNamespace(
@@ -474,10 +497,21 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     )
     self.mads = ModularAssistiveDrivingSystem(self.sd)
 
-  def _pull(self, button, prev, t_ms, brake=False):
-    return self.adapter.engagement.process_buttons(
-      button, prev, t_ms, 20.0, "KPH", True, True, True, brake,
+  def _sample(self, button, t_ms, *, gas=False, brake=False, v_ego=20.0, model_sm=None):
+    self.assertGreater(t_ms, self.time_ms)
+    self.time_ms = t_ms
+    buttons = self.adapter.engagement.process_buttons(
+      button, self.button, t_ms, v_ego, "KPH", True, True, True, brake,
     )
+    self.button = button
+    cs = self._cs(gas=gas, buttons=buttons)
+    cs.vEgo = v_ego
+    cs.brakePressed = brake
+    cs.handsOnLevel = self.adapter._epas_hands
+    cs.steerFaultPermanent = self.adapter._epas_fault
+    cs.buttonEnable = self.adapter.update_button_enable(cs.buttonEvents)
+    self._publish(cs)
+    return self._tick(cs, model_sm=model_sm)
 
   def _cs(self, gas=False, buttons=None):
     cs = structs.CarState()
@@ -487,10 +521,9 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     cs.gearShifter = structs.CarState.GearShifter.drive
     cs.gasPressed = gas
     cs.vEgo = 20.0
-    if cs.enableLongControl:
-      cs.cruiseState.speed = self.adapter.engagement.pedal_speed_kph * CV.KPH_TO_MS
-    else:
-      cs.cruiseState.speed = 1e-3
+    engagement = self.adapter.engagement
+    cs.cruiseState.speed = engagement.pedal_speed_kph * CV.KPH_TO_MS if engagement.target_speed_initialized else -1.0
+    cs.cruiseState.speedCluster = cs.cruiseState.speed
     if buttons:
       cs.buttonEvents = buttons
     return cs
@@ -526,15 +559,39 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.sd.enabled_prev = bool(op_enabled)
     return pre, pre_sp, op_enabled, chimes
 
-  def _first_pull(self, gas=False):
-    buttons = self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 1000)
-    self._publish()
-    return self._tick(self._cs(gas=gas, buttons=buttons))
+  def _assert_no_long(self, result):
+    events, _, op_enabled, chimes = result
+    self.assertFalse(self.adapter.engagement.enableLongControl)
+    self.assertNotEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
+    self.assertFalse(events.has(EventName.buttonEnable))
+    self.assertFalse(events.has(EventName.pcmEnable))
+    self.assertFalse(op_enabled)
+    self.assertFalse(chimes.long_engage)
 
-  def _second_pull(self, gas=True):
-    buttons = self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 1500)
-    self._publish()
-    return self._tick(self._cs(gas=gas, buttons=buttons))
+  def _first_pull(self, gas=False, *, t_ms=1000):
+    result = self._sample(CruiseButtons.MAIN, t_ms, gas=gas)
+    self._assert_no_long(result)
+    self.assertTrue(self.mads.active)
+    return result
+
+  def _press_second(self, gas=False):
+    t_ms = self.time_ms
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, t_ms + 100, gas=gas))
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms + 250, gas=gas))
+    self.assertTrue(self.mads.active)
+
+  def _second_pull(self, gas=True, *, v_ego=20.0):
+    self._press_second(gas)
+    result = self._sample(CruiseButtons.IDLE, self.time_ms + 100, gas=gas, v_ego=v_ego)
+    events, events_sp, op_enabled, chimes = result
+    self.assertEqual(self.cs_sp.preapLateralIntent, Lateral.none)
+    self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
+    self.assertTrue(events.has(EventName.buttonEnable))
+    self.assertFalse(events_sp.has(EventNameSP.lkasEnable))
+    self.assertTrue(op_enabled)
+    self.assertTrue(self.mads.active)
+    self.assertTrue(chimes.long_engage)
+    return result
 
   def test_first_pull_enables_mads_not_openpilot_long(self):
     events, events_sp, op_enabled, chimes = self._first_pull(gas=True)
@@ -548,6 +605,15 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertFalse(chimes.long_engage)
 
   def test_jetlink_loading_requires_fresh_main_after_ready(self):
+    self._jetlink_rejection((10,))
+
+  def test_jetlink_loading_does_not_replay_rejected_double_pull(self):
+    self._jetlink_rejection((10, 35))
+
+  def test_jetlink_ready_during_second_pull_requires_a_fresh_pair(self):
+    self._jetlink_rejection((SWITCHING_TICKS - 30, SWITCHING_TICKS - 5), feedback=True)
+
+  def _jetlink_rejection(self, rejected_presses, *, feedback=False):
     model_sm = messaging.SubMaster(["modelV2", "modelDataV2SP"])
     model = messaging.new_message("modelV2", valid=True)
     model.modelV2.big = True
@@ -555,27 +621,34 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     status.modelDataV2SP.acceleratorState = "running"
     frames = [model.as_reader(), status.as_reader()]
 
-    # Release MAIN at tick 11. The producer keeps publishing that request
-    # until another pull, even after the model-ready chime.
-    retry = SWITCHING_TICKS + 2
-    prev = CruiseButtons.IDLE
-    for tick in range(retry + 1):
+    # The native no-entry must reject even before card sees it. With feedback,
+    # the second press straddles ready and must not resolve into a long request.
+    retry = SWITCHING_TICKS + (15 if feedback else 2)
+    presses = (*rejected_presses, retry, retry + 25)
+    releases = {retry + 35}
+    if len(rejected_presses) == 2 and not feedback:
+      releases.add(rejected_presses[1] + 10)
+    for tick in range(retry + 37):
       model_sm.update_msgs(1.0 + tick * DT_CTRL, frames if tick % 5 == 0 else [])
-      button = CruiseButtons.MAIN if tick in (10, retry) else CruiseButtons.IDLE
-      buttons = self._pull(button, prev, 1000 + round(tick * DT_CTRL * 1000))
-      prev = button
-      cs = self._cs(buttons=buttons)
-      self._publish(cs)
-      events, events_sp, op_enabled, _ = self._tick(cs, model_sm=model_sm)
+      if feedback:
+        self.adapter.pedal_gesture_blocked = self.events.has(EventName.bigModelLoading)
+      held = any(start <= tick < start + 10 for start in presses)
+      button = CruiseButtons.MAIN if held else CruiseButtons.IDLE
+      events, events_sp, op_enabled, _ = self._sample(button, 1000 + round(tick * DT_CTRL * 1000), model_sm=model_sm)
       self.assertEqual(events.has(EventName.bigModelLoading), tick < SWITCHING_TICKS)
       self.assertEqual(events_sp.has(EventNameSP.bigModelReady), tick == SWITCHING_TICKS)
-      self.assertEqual(events_sp.has(EventNameSP.lkasEnable), button == CruiseButtons.MAIN)
-      if tick == 10:
+      self.assertEqual(events_sp.has(EventNameSP.lkasEnable), tick in presses)
+      self.assertEqual(events.has(EventName.buttonEnable), tick in releases)
+      if feedback and tick < retry:
+        self.assertFalse(self.adapter.engagement.enableLongControl)
+        self.assertFalse(self.adapter.engagement.target_speed_initialized)
+        self.assertNotEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
+      if tick in rejected_presses or (tick in releases and tick < retry):
         self.assertIn(ET.NO_ENTRY, self.op_sm.current_alert_types)
       self.assertFalse(self.events_sp.has(EventNameSP.silentLkasEnable))
-      self.assertFalse(op_enabled)
-      self.assertEqual(self.mads.enabled, tick == retry)
-      self.assertEqual(self.mads.active, tick == retry)
+      self.assertEqual(op_enabled, tick >= retry + 35)
+      self.assertEqual(self.mads.enabled, tick >= retry)
+      self.assertEqual(self.mads.active, tick >= retry)
 
   def test_double_pull_gas_held_latches_long_and_set_speed(self):
     self._first_pull(gas=True)
@@ -589,6 +662,90 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertTrue(events.has(EventName.gasPressedOverride))
     self.assertTrue(chimes.long_engage)
     self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 72.0)
+
+  def test_second_press_at_window_boundary_is_lateral_only(self):
+    self._first_pull()
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1100))
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1400))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1500))
+    self.assertTrue(self.mads.active)
+    self.assertFalse(self.adapter.engagement.target_speed_initialized)
+
+  def test_held_second_captures_once_without_resuming_saved_speed_first(self):
+    self._assert_no_long(self._sample(CruiseButtons.RES_ACCEL, 800))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 900))
+    self._first_pull()
+    self._press_second()
+    for t_ms in (1350, 1450, 1550, 1650, 1700):
+      self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms))
+      self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 73.0)
+
+    events, events_sp, op_enabled, chimes = self._sample(CruiseButtons.MAIN, 1750, v_ego=15.0)
+    self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
+    self.assertEqual(self.cs_sp.preapLateralIntent, Lateral.none)
+    self.assertTrue(events.has(EventName.buttonEnable))
+    self.assertFalse(events_sp.has(EventNameSP.lkasEnable))
+    self.assertTrue(op_enabled)
+    self.assertTrue(self.mads.active)
+    self.assertTrue(chimes.long_engage)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 54.0)
+    sequence = self.cs_sp.preapIntentSequence
+    for button, t_ms in ((CruiseButtons.MAIN, 1850), (CruiseButtons.IDLE, 1950)):
+      events, _, op_enabled, chimes = self._sample(button, t_ms, v_ego=10.0)
+      self.assertEqual(self.cs_sp.preapIntentSequence, sequence)
+      self.assertTrue(op_enabled)
+      self.assertFalse(events.has(EventName.buttonEnable))
+      self.assertFalse(chimes.long_engage)
+      self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 54.0)
+
+  def test_release_at_hold_threshold_captures_instead_of_resuming(self):
+    self._assert_no_long(self._sample(CruiseButtons.RES_ACCEL, 800))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 900))
+    self._first_pull()
+    self._press_second()
+    for t_ms in (1350, 1450, 1550, 1650):
+      self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms))
+    events, _, op_enabled, chimes = self._sample(CruiseButtons.IDLE, 1750, v_ego=10.0)
+    self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
+    self.assertTrue(events.has(EventName.buttonEnable))
+    self.assertTrue(op_enabled)
+    self.assertTrue(self.mads.active)
+    self.assertTrue(chimes.long_engage)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 36.0)
+
+  def test_brake_during_second_pull_discards_request(self):
+    self._first_pull()
+    self._press_second()
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1300, brake=True))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1350))
+    self.assertTrue(self.mads.enabled)
+    self.assertFalse(self.adapter.engagement.target_speed_initialized)
+
+  def test_cancel_during_second_pull_disarms_both(self):
+    self._first_pull()
+    self._press_second()
+    result = self._sample(CruiseButtons.CANCEL, 1300)
+    self._assert_no_long(result)
+    events, events_sp, _, _ = result
+    self.assertTrue(events.has(EventName.buttonCancel))
+    self.assertTrue(events_sp.has(EventNameSP.lkasDisable))
+    self.assertFalse(self.mads.enabled)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1350))
+    self.assertFalse(self.mads.enabled)
+    self._first_pull(t_ms=1450)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1550))
+
+  def test_adjusting_unset_max_to_zero_while_off_does_not_engage(self):
+    for button, t_ms in ((CruiseButtons.DECEL_SET, 800), (CruiseButtons.IDLE, 900)):
+      result = self._sample(button, t_ms, v_ego=0.0)
+      self._assert_no_long(result)
+      self.assertFalse(result[1].has(EventNameSP.lkasEnable))
+      self.assertFalse(self.mads.enabled)
+      self.assertFalse(self.adapter.engagement.cruiseEnabled)
+    self.assertTrue(self.adapter.engagement.target_speed_initialized)
+    self._first_pull()
+    self._second_pull(gas=False)
+    self.assertEqual(self.adapter.engagement.pedal_speed_kph, 0.0)
 
   def test_gas_release_stays_enabled_without_new_long_chime(self):
     self._first_pull(gas=True)
@@ -604,27 +761,24 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
   def test_stalk_hold_adjusts_target_without_enable_events(self):
     self._first_pull(gas=True)
     self._second_pull(gas=True)
-    speed0 = self.adapter.engagement.pedal_speed_kph
-    buttons = self._pull(CruiseButtons.RES_ACCEL, CruiseButtons.IDLE, 1600)
-    self.assertGreater(self.adapter.engagement.pedal_speed_kph, speed0)
-    speed1 = self.adapter.engagement.pedal_speed_kph
-    hold = self._pull(CruiseButtons.RES_ACCEL_2ND, CruiseButtons.RES_ACCEL, 1700)
-    self.assertGreater(self.adapter.engagement.pedal_speed_kph, speed1)
-    events, _, op_enabled, chimes = self._tick(self._cs(gas=True, buttons=buttons + hold))
-    self.assertTrue(op_enabled)
-    self.assertFalse(events.has(EventName.pcmEnable))
-    self.assertFalse(events.has(EventName.buttonCancel))
-    self.assertFalse(chimes.long_engage)
+    for button, t_ms, speed in ((CruiseButtons.RES_ACCEL, 1600, 73.0), (CruiseButtons.RES_ACCEL_2ND, 1700, 77.0)):
+      events, _, op_enabled, chimes = self._sample(button, t_ms, gas=True)
+      self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, speed)
+      self.assertTrue(op_enabled)
+      self.assertFalse(events.has(EventName.pcmEnable))
+      self.assertFalse(events.has(EventName.buttonEnable))
+      self.assertFalse(events.has(EventName.buttonCancel))
+      self.assertFalse(chimes.long_engage)
 
   def test_brake_drops_long_keeps_mads(self):
     self._first_pull(gas=True)
     self._second_pull(gas=True)
     self._tick(self._cs(gas=False))
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000, brake=True)
+    events, events_sp, op_enabled, chimes = self._sample(CruiseButtons.IDLE, 2000, brake=True)
     self.assertTrue(self.adapter.engagement.cruiseEnabled)
     self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    events, events_sp, op_enabled, chimes = self._tick(self._cs(gas=False))
+    self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.disable)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 72.0)
     self.assertTrue(events.has(EventName.buttonCancel))
     self.assertFalse(self.sd.events.has(EventName.buttonCancel))
     self.assertFalse(events_sp.has(EventNameSP.lkasDisable))
@@ -632,19 +786,33 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertTrue(self.mads.enabled)
     self.assertTrue(chimes.long_disengage)
 
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 2100))
+    self._first_pull(t_ms=2300)
+    self._second_pull(gas=False, v_ego=15.0)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 72.0)
+
   def test_cancel_full_exit(self):
     self._first_pull()
     self._second_pull(gas=False)
-    buttons = self._pull(CruiseButtons.CANCEL, CruiseButtons.IDLE, 3000)
+    events, events_sp, op_enabled, chimes = self._sample(CruiseButtons.CANCEL, 3000)
     self.assertFalse(self.adapter.engagement.cruiseEnabled)
     self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    events, events_sp, op_enabled, chimes = self._tick(self._cs(buttons=buttons))
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 72.0)
     self.assertTrue(events.has(EventName.buttonCancel))
     self.assertTrue(events_sp.has(EventNameSP.lkasDisable))
     self.assertFalse(op_enabled)
     self.assertFalse(self.mads.enabled)
     self.assertTrue(chimes.long_disengage)
+
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 3100))
+    self._assert_no_long(self._sample(CruiseButtons.DECEL_2ND, 3200, v_ego=10.0))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 3300, v_ego=10.0))
+    self.assertFalse(self.mads.enabled)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 67.0)
+    self._first_pull(t_ms=3500)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 67.0)
+    self._second_pull(gas=False, v_ego=10.0)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 67.0)
 
   def test_hard_fault_exits_both(self):
     self._first_pull()
@@ -689,13 +857,14 @@ class TestHandsOnPauseHostFlow(TestPedalLongitudinalHostFlow):
     self.CP_SP.flags = int(getattr(self.CP_SP, "flags", 0) or 0) | int(TeslaFlagsSP.PREAP_HANDS_ON_PAUSE)
     self.adapter = PreAPCarState(self.CP, self.CP_SP)
     self.adapter.engagement.enableDoublePull = True
-    self.adapter.engagement.double_pull_window_ms = 750
+    self.adapter.engagement.double_pull_window_ms = 400
     seed = structs.CarStateSP()
     self.adapter._publish_mads_intent(seed)
     self.cs_sp = convert_to_capnp(seed)
     self.sp = CarSpecificEventsSP(self.CP, self.CP_SP)
     self.sp.update(structs.CarState(), Events(), self.cs_sp)
     self.sd.sm = _PausePandaSM([_pause_panda(False)])
+    self.enterContext(patch("openpilot.sunnypilot.mads.mads._mono_us", side_effect=lambda: self.time_ms * 1000))
     self.mads = ModularAssistiveDrivingSystem(self.sd)
 
   def _set_panda(self, inhibited, lat=True, allowed=True):
@@ -742,28 +911,20 @@ class TestHandsOnPauseHostFlow(TestPedalLongitudinalHostFlow):
     self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, speed)
 
   def test_pause_does_not_start_inactive_long(self):
-    self._first_pull(gas=False)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
+    self._first_pull()
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1100))
     self._set_panda(True)
     self._hands_override(2)
-    self.adapter.engagement.process_buttons(
-      CruiseButtons.MAIN, CruiseButtons.IDLE, 2500, 20.0, "KPH", True, True, True, False,
-    )
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1250))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1350))
     self.assertTrue(self.adapter.engagement.cruiseEnabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    _, _, op_enabled, _ = self._tick(self._pause_cs(hands=2))
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self.assertFalse(op_enabled)
+    self.assertEqual(self.mads.state_machine.state, State.paused)
 
   def test_brake_drops_long_and_pause_does_not_resume_it(self):
     self._first_pull(gas=True)
     self._second_pull(gas=True)
     self._tick(self._cs(gas=False))
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000, brake=True)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    self._tick(self._cs(gas=False))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 2000, brake=True))
     self._set_panda(True)
     self._hands_override(2)
     self.assertFalse(self.adapter.engagement.enableLongControl)
@@ -795,12 +956,17 @@ class TestHandsOnPauseHostFlow(TestPedalLongitudinalHostFlow):
     off.engagement.cruiseEnabled = True
     off.engagement.enableLongControl = True
     off.engagement.pedal_speed_kph = 72.0
+    off.engagement.target_speed_initialized = True
     off._epas_hands = 2
     off.engagement.handle_steering_disengage(True)
     self.assertFalse(off.engagement.cruiseEnabled)
     self.assertFalse(off.engagement.enableLongControl)
     self.assertEqual(off.engagement.pedal_speed_kph, 0.0)
+    self.assertFalse(off.engagement.target_speed_initialized)
+    off._epas_hands = 0
+    off.engagement.handle_steering_disengage(False)
     off.engagement.enableDoublePull = True
+    off.engagement.double_pull_window_ms = 400
     off.engagement.process_buttons(
       CruiseButtons.MAIN, CruiseButtons.IDLE, 1000, 20.0, "KPH", True, True, True, False,
     )
@@ -823,112 +989,96 @@ class TestHandsOnPauseHostFlow(TestPedalLongitudinalHostFlow):
     self.assertFalse(self.adapter.engagement.enableLongControl)
 
   def test_repeated_disengage_then_double_pull(self):
-    t = 1000
-    for _ in range(5):
-      self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, t)
-      t += 500
-      self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, t)
-      t += 1500
-      self._pull(CruiseButtons.CANCEL, CruiseButtons.IDLE, t)
-      t += 1500
-    self.assertFalse(self.adapter.engagement.cruiseEnabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, t)
-    self.assertTrue(self.adapter.engagement.cruiseEnabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, t + 400)
-    self.assertTrue(self.adapter.engagement.enableLongControl)
+    for t_ms in range(1000, 6000, 1000):
+      self._first_pull(t_ms=t_ms)
+      self._second_pull(gas=False)
+      self._assert_no_long(self._sample(CruiseButtons.CANCEL, t_ms + 500))
+      self._assert_no_long(self._sample(CruiseButtons.IDLE, t_ms + 600))
+      self.assertFalse(self.adapter.engagement.cruiseEnabled)
+      self.assertFalse(self.mads.enabled)
+    self._first_pull(t_ms=6000)
+    self._second_pull(gas=False)
 
   def test_recovery_hold_rejects_inactive_long_pull(self):
-    self._first_pull(gas=False)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
+    self._first_pull()
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
-    self.adapter._epas_hands = 0
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2100)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2500)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1100))
+    self._hands_override(0)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1200))
+    for t_ms, button in ((1300, CruiseButtons.MAIN), (1400, CruiseButtons.IDLE),
+                         (1550, CruiseButtons.MAIN), (1650, CruiseButtons.IDLE)):
+      self._assert_no_long(self._sample(button, t_ms))
     self.assertTrue(self.adapter.engagement.cruiseEnabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    events, _, op_enabled, _ = self._tick(self._pause_cs(hands=0))
-    self.assertFalse(events.has(EventName.buttonEnable))
-    self.assertFalse(op_enabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
+    self.assertEqual(self.mads.state_machine.state, State.paused)
 
   def test_held_main_then_fresh_pull_after_recovery(self):
-    self._first_pull(gas=False)
+    self._first_pull()
+    self._press_second()
+    self._set_panda(True)
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
-    self.adapter._epas_hands = 0
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2000)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.MAIN, 2200)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2400)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.MAIN, 2000 + PREAP_HANDS_ON_RESUME_MS)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._publish()
-    events, _, op_enabled, _ = self._tick(self._pause_cs(hands=0))
-    self.assertFalse(events.has(EventName.buttonEnable))
-    self.assertFalse(op_enabled)
-
-    self._pull(CruiseButtons.IDLE, CruiseButtons.MAIN, 2000 + PREAP_HANDS_ON_RESUME_MS + 100)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2000 + PREAP_HANDS_ON_RESUME_MS + 200)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2000 + PREAP_HANDS_ON_RESUME_MS + 600)
-    self.assertTrue(self.adapter.engagement.enableLongControl)
-    self._publish()
-    events, _, op_enabled, _ = self._tick(self._cs(gas=False))
-    self.assertTrue(events.has(EventName.buttonEnable))
-    self.assertTrue(op_enabled)
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1300))
+    self.assertEqual(self.mads.state_machine.state, State.paused)
+    self._hands_override(0)
+    self._set_panda(False)
+    recovered = 1400 + PREAP_HANDS_ON_RESUME_MS
+    for t_ms in range(1400, recovered + 1, 100):
+      self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, recovered + 100))
+    self.assertTrue(self.mads.active)
+    self.assertFalse(self.adapter.engagement.target_speed_initialized)
+    self._first_pull(t_ms=recovered + 200)
+    self._second_pull(gas=False)
 
   def test_renewed_hands_resets_recovery_hold(self):
-    self._first_pull(gas=False)
+    self._first_pull()
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
-    self.adapter._epas_hands = 0
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1100))
+    self._hands_override(0)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1200))
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2600)
-    self.adapter._epas_hands = 0
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2600)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2600 + PREAP_HANDS_ON_RESUME_MS - 1)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2600 + PREAP_HANDS_ON_RESUME_MS - 1 + 400)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2600 + PREAP_HANDS_ON_RESUME_MS)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2700 + PREAP_HANDS_ON_RESUME_MS)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 3100 + PREAP_HANDS_ON_RESUME_MS)
-    self.assertTrue(self.adapter.engagement.enableLongControl)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1700))
+    self._hands_override(0)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1800))
+    recovered = 1800 + PREAP_HANDS_ON_RESUME_MS
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, recovered - 1))
+    self.assertFalse(self.mads.active)
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, recovered + 99))
+    self._first_pull(t_ms=recovered + 200)
+    self._second_pull(gas=False)
 
   def test_recovery_hold_keeps_active_long_target(self):
     self._first_pull(gas=True)
     self._second_pull(gas=True)
     speed = self.adapter.engagement.pedal_speed_kph
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
-    self.adapter._epas_hands = 0
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2000)
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2400)
-    self.assertTrue(self.adapter.engagement.enableLongControl)
-    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, speed)
-    self._publish()
-    events, _, op_enabled, _ = self._tick(self._pause_cs(hands=0, gas=False))
-    self.assertFalse(events.has(EventName.buttonEnable))
-    self.assertTrue(self.adapter.engagement.enableLongControl)
-    self.assertTrue(op_enabled)
-    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, speed)
+    self._sample(CruiseButtons.IDLE, 2000)
+    self._hands_override(0)
+    self._sample(CruiseButtons.IDLE, 2100)
+    for t_ms, button in ((2200, CruiseButtons.MAIN), (2300, CruiseButtons.IDLE),
+                         (2450, CruiseButtons.MAIN), (2550, CruiseButtons.IDLE)):
+      events, _, op_enabled, chimes = self._sample(button, t_ms, v_ego=10.0)
+      self.assertFalse(events.has(EventName.buttonEnable))
+      self.assertFalse(chimes.long_disengage)
+      self.assertTrue(self.adapter.engagement.enableLongControl)
+      self.assertTrue(op_enabled)
+      self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, speed)
 
   def test_epas_fault_clears_hold_unlike_hands_pause(self):
     self._first_pull(gas=True)
     self._second_pull(gas=True)
     self._tick(self._cs(gas=False))
     self._hands_override(2)
-    self._pull(CruiseButtons.IDLE, CruiseButtons.IDLE, 2000)
+    self._sample(CruiseButtons.IDLE, 2000)
     self._hands_override(2, fault=True)
+    result = self._sample(CruiseButtons.IDLE, 2050)
+    self._assert_no_long(result)
+    self.assertTrue(result[0].has(EventName.steerUnavailable))
+    self.assertTrue(result[1].has(EventNameSP.lkasDisable))
+    self.assertFalse(self.mads.enabled)
     self.assertFalse(self.adapter.engagement.cruiseEnabled)
-    self.assertFalse(self.adapter.engagement.enableLongControl)
-    self.adapter._epas_hands = 0
-    self.adapter._epas_fault = False
-    self._pull(CruiseButtons.MAIN, CruiseButtons.IDLE, 2100)
+    self.assertFalse(self.adapter.engagement.target_speed_initialized)
+    self._hands_override(0)
+    self._first_pull(t_ms=2100)
     self.assertTrue(self.adapter.engagement.cruiseEnabled)
     self.assertFalse(self.adapter.engagement.enableLongControl)
 
@@ -957,9 +1107,11 @@ class TestPausePedalOutputContinuity(unittest.TestCase):
     CP.carFingerprint = CAR.TESLA_MODEL_S_PREAP
     CP_SP = structs.CarParamsSP()
     CP_SP.flags = int(TeslaFlagsSP.PREAP_HANDS_ON_PAUSE)
+    CP.openpilotLongitudinalControl = True
+    CP.pcmCruise = False
     self.cs = PreAPCarState(CP, CP_SP)
     self.cs.engagement.enableDoublePull = True
-    self.cs.engagement.double_pull_window_ms = 750
+    self.cs.engagement.double_pull_window_ms = 400
     self.cs.pedal.available = True
     self.cs.pedal.timeout = False
     self.cs.pedal.interceptor_state = 0
@@ -995,6 +1147,7 @@ class TestPausePedalOutputContinuity(unittest.TestCase):
     self.cs.engagement.cruiseEnabled = True
     self.cs.engagement.enableLongControl = True
     self.cs.engagement.pedal_speed_kph = 72.0
+    self.cs.engagement.target_speed_initialized = True
     self._sync_bridge()
 
   def _adapter_pause(self):
@@ -1004,8 +1157,13 @@ class TestPausePedalOutputContinuity(unittest.TestCase):
     messages: tuple[tuple[str, int, dict[str, float]], ...] = (
       ("EPAS_sysStatus", 0, {"EPAS_handsOnLevel": 2}),
       ("DI_torque2", 0, {"DI_gear": 4}),
+      ("DI_torque1", 0, {}),
+      ("DI_state", 0, {}),
+      ("GTW_carState", 0, {}),
+      ("STW_ANGLHP_STAT", 0, {}),
+      ("BrakeMessage", 0, {"driverBrakeStatus": 1}),
       ("SDM1", 0, {"SDM_bcklDrivStatus": 1}),
-      ("ESP_B", 0, {"ESP_vehicleSpeed": 72}),
+      ("ESP_B", 0, {"ESP_vehicleSpeed": 72, "ESP_vehicleSpeedQF": 3}),
       ("STW_ACTN_RQ", 0, {"DTR_Dist_Rq": 255}),
       ("GAS_SENSOR", 2, {"IDX": 2}),
     )
@@ -1048,16 +1206,13 @@ class TestPausePedalOutputContinuity(unittest.TestCase):
     self._sync_bridge()
     self.controller.prev_requested_long = False
     self._adapter_pause()
-    self.cs.engagement.process_buttons(
-      CruiseButtons.IDLE, CruiseButtons.IDLE, 1000, 20.0, "KPH", True, True, True, False,
-    )
     self.cs._epas_hands = 0
-    self.cs.engagement.process_buttons(
-      CruiseButtons.MAIN, CruiseButtons.IDLE, 1100, 20.0, "KPH", True, True, True, False,
-    )
-    self.cs.engagement.process_buttons(
-      CruiseButtons.MAIN, CruiseButtons.IDLE, 1500, 20.0, "KPH", True, True, True, False,
-    )
+    prev = CruiseButtons.IDLE
+    for t_ms, button in ((2100, CruiseButtons.IDLE), (2200, CruiseButtons.MAIN), (2300, CruiseButtons.IDLE),
+                         (2450, CruiseButtons.MAIN), (2550, CruiseButtons.IDLE)):
+      self.cs.engagement.process_buttons(button, prev, t_ms, 20.0, "KPH", True, True, True, False)
+      prev = button
+      self.assertFalse(self.cs.engagement.enableLongControl)
     self._sync_bridge()
     self.assertFalse(self.cs.enableLongControl)
     sends = self._sends(2)

@@ -71,7 +71,8 @@ def _text_shadow(font: rl.Font, text: str, size: int, clip: rl.Rectangle) -> np.
   return np.ascontiguousarray(np.rint(255 * shadow), dtype=np.uint8)
 
 
-def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float, clip: rl.Rectangle) -> None:
+def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: float, clip: rl.Rectangle,
+               color: rl.Color | None = None) -> None:
   key = (font.texture.id, text, size)
   if key not in _text_shadows:
     _text_shadows[key] = _text_shadow(font, text, size, clip)
@@ -80,7 +81,8 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   rl.cpu.target_raylib()
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
               rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * alpha)), True)
-  rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
+  ink = rl.Color(255, 255, 255, 255) if color is None else color
+  rl.draw_text_ex(font, text, pos, size, 0, rl.Color(ink.r, ink.g, ink.b, int(255 * 0.9 * alpha)))
 
 
 class HudRenderer(Widget):
@@ -179,7 +181,7 @@ class HudRenderer(Widget):
 
     self._torque_bar.render(rect)
 
-    if self.is_cruise_set:
+    if self._should_draw_set_speed():
       self._draw_set_speed(rect)
 
     self._draw_model_source(rect)
@@ -234,17 +236,27 @@ class HudRenderer(Widget):
                         rl.Rectangle(pos_x, pos_y, wheel_txt.width, wheel_txt.height),
                         rl.Vector2(wheel_txt.width / 2, wheel_txt.height / 2), rotation, rl.Color(255, 255, 255, int(alpha * engaged)))
 
-  def _draw_set_speed(self, rect: rl.Rectangle) -> None:
-    """Draw the MAX speed indicator box."""
+  def _should_draw_set_speed(self) -> bool:
+    return self.is_cruise_set
+
+  def _set_speed_visibility(self) -> tuple[float, float]:
     visible = 0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and self._can_draw_top_icons
     engaged = 1 - self._status.weight(UIStatus.DISENGAGED)
     alpha = self._set_speed_alpha_filter.update(visible and not self._show_personality) * engaged
     personality_alpha = self._personality_alpha_filter.update(visible and self._show_personality)
     self._set_speed_alpha = max(alpha, personality_alpha)
+    return alpha, personality_alpha
 
-    if personality_alpha > 1e-2:
-      _draw_text(self._font_bold, tr(self._personality), rl.Vector2(rect.x + 17, rect.y + 6), FONT_SIZES.personality, personality_alpha, rect)
-      _draw_text(self._font_semi_bold, tr("driving personality"), rl.Vector2(rect.x + 17, rect.y + 88), FONT_SIZES.max_speed, personality_alpha, rect)
+  def _draw_personality(self, rect: rl.Rectangle, personality_alpha: float) -> None:
+    if personality_alpha <= 1e-2:
+      return
+    _draw_text(self._font_bold, tr(self._personality), rl.Vector2(rect.x + 17, rect.y + 6), FONT_SIZES.personality, personality_alpha, rect)
+    _draw_text(self._font_semi_bold, tr("driving personality"), rl.Vector2(rect.x + 17, rect.y + 88), FONT_SIZES.max_speed, personality_alpha, rect)
+
+  def _draw_set_speed(self, rect: rl.Rectangle) -> None:
+    """Draw the MAX speed indicator box."""
+    alpha, personality_alpha = self._set_speed_visibility()
+    self._draw_personality(rect, personality_alpha)
     if alpha < 1e-2:
       return
 

@@ -1,7 +1,8 @@
 import pytest
 
 from opendbc.car.structs import car
-from openpilot.cereal import custom, log
+from opendbc.car.tesla.preap.nap_conf import NAPConf
+from openpilot.cereal import custom, log, messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT
@@ -30,18 +31,102 @@ def start_selfdrived(monkeypatch):
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
     params.put_bool("Mads", True, block=True)
 
-    def start(*, passive):
+    def start(*, passive, sample_sockets=False):
       params.put_bool("NAPEnabled", not passive, block=True)
       _publish(params, passive=passive)
       sd = SelfdriveD(CP_SP=custom.CarParamsSP.new_message())
       sd.initialized = True
-      sd.cs_fresh = sd.cs_sp_fresh = True
+      if sample_sockets:
+        return sd
+      sd.cs_fresh = sd.cs_sp_fresh = sd._pedal_messages_valid = True
       cs = car.CarState.new_message(canValid=True, gearShifter="drive")
       cs.cruiseState.available = True
       monkeypatch.setattr(sd, "data_sample", lambda: cs)
       return sd
 
     yield start
+
+
+@pytest.fixture
+def pedal_cycle(start_selfdrived, monkeypatch):
+  sd = start_selfdrived(passive=False, sample_sockets=True)
+  monkeypatch.setattr(NAPConf, "pedal_calibrated", property(lambda self: True))
+  monkeypatch.setattr(sd.sm, "update", lambda timeout: None)
+  for service in sd.sm.services:
+    sd.sm.alive[service] = sd.sm.freq_ok[service] = sd.sm.valid[service] = True
+  sd.sm.data["deviceState"] = log.DeviceState.new_message(freeSpacePercent=50)
+  sd.sm.data["extrinsicsCalibration"] = log.ExtrinsicsCalibration.new_message(calStatus="calibrated")
+
+  def cycle(high, sequence=None, intent="none", *, blocked=False, can_valid=True, cs_valid=True, sp_valid=True):
+    cs = messaging.new_message("carState", valid=cs_valid)
+    cs.carState.canValid = can_valid
+    cs.carState.gearShifter = "drive"
+    cs.carState.cruiseState.available = True
+    cs.carState.cruiseState.enabled = True
+    cs.carState.enableLongControl = bool(high)
+    sp = None
+    if sequence is not None:
+      sp = messaging.new_message("carStateSP", valid=sp_valid)
+      sp.carStateSP.preapIntentSequence = sequence
+      sp.carStateSP.preapLongitudinalIntent = intent
+    monkeypatch.setattr(messaging, "recv_one", lambda sock: cs if high is not None else None)
+    monkeypatch.setattr(messaging, "recv_one_or_none", lambda sock: sp)
+    sd.chestnut_loading = blocked
+    sd.step()
+    return sd
+
+  cycle(False, 0)
+  return cycle
+
+
+def test_preap_no_entry_before_delayed_pedal_intent_requires_fresh_pair(pedal_cycle):
+  sd = pedal_cycle(True, blocked=True)
+  assert sd.events.has(EventName.bigModelLoading) and not sd.enabled
+  pedal_cycle(True, 1, "enable")
+  assert not sd.events.has(EventName.bigModelLoading)
+  assert not sd.enabled and not sd.events.has(EventName.buttonEnable)
+  pedal_cycle(True, 1, "enable")
+  assert not sd.enabled
+  pedal_cycle(False, 2, "disable")
+  pedal_cycle(True)  # A clean carState-first request still tolerates transport skew.
+  assert not sd.enabled
+  pedal_cycle(True, 3, "enable")
+  assert sd.enabled
+
+
+def test_preap_intent_before_state_does_not_queue_enable(pedal_cycle):
+  sd = pedal_cycle(False, 1, "enable", blocked=True)
+  assert not sd.events.has(EventName.buttonEnable)
+  pedal_cycle(True, 1, "enable")
+  assert not sd.enabled
+  pedal_cycle(False, 2, "disable")
+  pedal_cycle(True, 3, "enable")
+  assert sd.enabled
+
+
+@pytest.mark.parametrize("invalid", [{"can_valid": False}, {"cs_valid": False}, {"sp_valid": False}])
+def test_preap_invalid_low_does_not_rearm_rejected_pedal_request(pedal_cycle, invalid):
+  sd = pedal_cycle(True, blocked=True)
+  pedal_cycle(False, 0, **invalid)
+  pedal_cycle(True, 1, "enable")
+  assert not sd.enabled and not sd.events.has(EventName.buttonEnable)
+
+
+def test_preap_cached_high_cannot_admit_late_pedal_intent(pedal_cycle):
+  sd = pedal_cycle(True)
+  pedal_cycle(None, 1, "enable")
+  assert not sd.enabled
+  pedal_cycle(True, 1, "enable")
+  assert not sd.enabled
+
+
+def test_preap_entry_only_block_preserves_active_long_until_cancel(pedal_cycle):
+  sd = pedal_cycle(True, 1, "enable")
+  assert sd.enabled
+  pedal_cycle(True, 1, "enable", blocked=True)
+  assert sd.events.has(EventName.bigModelLoading) and sd.enabled
+  pedal_cycle(False, 2, "disable", blocked=True)
+  assert not sd.enabled
 
 
 def test_preap_stalk_selects_personality_only_on_movement(start_selfdrived, monkeypatch):
@@ -153,5 +238,6 @@ def test_preap_passive_clears_engagement_and_discards_latched_pull(start_selfdri
   assert not sd.enabled and not sd.mads.enabled
 
   sd.CS_SP.preapIntentSequence = 2
+  sd.data_sample().enableLongControl = True
   sd.step()
   assert sd.events.has(EventName.buttonEnable) and sd.events_sp.has(EventNameSP.lkasEnable)
