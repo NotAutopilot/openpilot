@@ -3,6 +3,7 @@ import numpy as np
 
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT
 from openpilot.sunnypilot.selfdrive.car.cruise_ext import VCruiseHelperSP
 
 
@@ -32,6 +33,8 @@ class VCruiseHelper(VCruiseHelperSP):
   def __init__(self, CP, CP_SP):
     VCruiseHelperSP.__init__(self, CP, CP_SP)
     self.CP = CP
+    self.preap_pedal = (CP.brand == "tesla" and CP.carFingerprint == PREAP_FINGERPRINT
+                        and CP.openpilotLongitudinalControl and not CP.pcmCruise)
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
@@ -44,6 +47,13 @@ class VCruiseHelper(VCruiseHelperSP):
 
   def update_v_cruise(self, CS, enabled, is_metric):
     self.v_cruise_kph_last = self.v_cruise_kph
+
+    if self.preap_pedal:
+      # The stalk FSM publishes one manual MAX even when disengaged. Zero is a set speed; -1 means unset.
+      speed = CS.cruiseState.speed
+      self.v_cruise_kph = min(speed * CV.MS_TO_KPH, V_CRUISE_MAX) if math.isfinite(speed) and speed >= 0 else V_CRUISE_UNSET
+      self.v_cruise_cluster_kph = self.v_cruise_kph
+      return
 
     self.get_minimum_set_speed(is_metric)
 
@@ -138,8 +148,8 @@ class VCruiseHelper(VCruiseHelperSP):
         self.button_change_states[b.type.raw] = {"standstill": CS.cruiseState.standstill, "enabled": enabled}
 
   def initialize_v_cruise(self, CS, initial_speed: int) -> None:
-    # initializing is handled by the PCM
-    if self.CP.pcmCruise:
+    # The PCM or Pre-AP stalk FSM already initialized the set speed.
+    if self.CP.pcmCruise or self.preap_pedal:
       return
 
     if any(b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents) and self.v_cruise_initialized:

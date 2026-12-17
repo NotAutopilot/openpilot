@@ -46,6 +46,24 @@ def test_duplicate_older_and_reordered_records_are_ignored():
     assert not events_sp.has(EventNameSP.lkasDisable)
 
 
+def test_cancel_supersedes_latched_resume_until_a_fresh_long_request():
+  consumer = PreAPIntentConsumer()
+  apply(consumer, record(10, Lat.mainCruiseRequest))
+  resume = record(11, longitudinal=Long.enable)
+  events, events_sp = apply(consumer, resume)
+  assert events.has(EventName.buttonEnable)
+  assert not events_sp.has(EventNameSP.lkasEnable)
+
+  events, _ = apply(consumer, record(12, longitudinal=Long.disable))
+  assert events.has(EventName.buttonCancel)
+  for msg in (resume, record(13, Lat.mainCruiseRequest), resume):
+    events, _ = apply(consumer, msg)
+    assert not events.has(EventName.buttonEnable)
+
+  events, _ = apply(consumer, record(14, longitudinal=Long.enable))
+  assert events.has(EventName.buttonEnable)
+
+
 def test_rollover_progression_is_newer():
   consumer = PreAPIntentConsumer()
   apply(consumer, record(0xFFFFFFFF))

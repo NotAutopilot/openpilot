@@ -2,6 +2,7 @@
 import os
 import time
 import threading
+from typing import cast
 
 import openpilot.cereal.messaging as messaging
 
@@ -13,16 +14,16 @@ from openpilot.common.realtime import config_realtime_process, Priority, Ratekee
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
 
 from opendbc.car import DT_CTRL, structs
-from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallable
 from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
+from opendbc.car.tesla.preap.sp.carstate import PreAPCarState
 from opendbc.car.tesla.values import CAR
 from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
-from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_UNSET
+from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
 from openpilot.selfdrive.car.preap_enable import controls_passive
 
@@ -259,13 +260,24 @@ class Car:
     can_list = can_capnp_to_list(can_strs)
     self._can_packets = [CanData(addr, dat, src) for _ts, frames in can_list for addr, dat, src in frames]
 
+    preap_pedal = self.v_cruise_helper.preap_pedal
+    if preap_pedal:
+      # Sample before processing the stalk: a no-entry on the hold threshold must cancel the gesture now.
+      # resumeBlocked refers to generic RES with no previous speed, not a Pre-AP MAIN pull.
+      self.sm.update(0)
+      cast(PreAPCarState, self.CI.CS).pedal_gesture_blocked = (
+        self.CP.passive or not self.sm.seen['onroadEvents'] or not self.sm.alive['onroadEvents'] or not self.sm.valid['onroadEvents']
+        or any(e.noEntry and e.name != EventName.resumeBlocked for e in self.sm['onroadEvents'])
+      )
+
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
 
-    self.sm.update(0)
+    if not preap_pedal:
+      self.sm.update(0)
 
     CS_SP = convert_to_capnp(CS_SP)
 
@@ -278,29 +290,12 @@ class Car:
     if can_rcv_valid and REPLAY:
       self.can_log_mono_time = messaging.log_from_bytes(can_strs[0]).logMonoTime
 
-    preap_software_cruise = (
-      self.CP.brand == "tesla"
-      and self.CP.carFingerprint == "TESLA_MODEL_S_PREAP"
-      and self.CP.openpilotLongitudinalControl
-      and not self.CP.pcmCruise
-    )
-
-    if not preap_software_cruise:
+    if not preap_pedal:
       self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
-      self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)
-      if self.sm['carControl'].enabled and not self.CC_prev.enabled:
-        # Use CarState w/ buttons from the step selfdrived enables on
-        self.v_cruise_helper.initialize_v_cruise(self.CS_prev, self.initial_cruise_speed)
-    elif getattr(CS, "enableLongControl", False):
-      # NAP FSM owns set-speed via pedal_speed_kph once long is requested.
-      preap_v_cruise_kph = float(CS.cruiseState.speed * CV.MS_TO_KPH)
-      self.v_cruise_helper.v_cruise_kph_last = self.v_cruise_helper.v_cruise_kph
-      self.v_cruise_helper.v_cruise_kph = preap_v_cruise_kph
-      self.v_cruise_helper.v_cruise_cluster_kph = preap_v_cruise_kph
-    else:
-      self.v_cruise_helper.v_cruise_kph_last = self.v_cruise_helper.v_cruise_kph
-      self.v_cruise_helper.v_cruise_kph = V_CRUISE_UNSET
-      self.v_cruise_helper.v_cruise_cluster_kph = V_CRUISE_UNSET
+    self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)
+    if self.sm['carControl'].enabled and not self.CC_prev.enabled:
+      # Use CarState w/ buttons from the step selfdrived enables on
+      self.v_cruise_helper.initialize_v_cruise(self.CS_prev, self.initial_cruise_speed)
 
     # TODO: mirror the carState.cruiseState struct?
     CS.vCruise = float(self.v_cruise_helper.v_cruise_kph)

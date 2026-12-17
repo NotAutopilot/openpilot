@@ -4,7 +4,8 @@ import numpy as np
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized_class
 from openpilot.cereal import log
-from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_INITIAL, IMPERIAL_INCREMENT
+from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_INITIAL, V_CRUISE_UNSET, IMPERIAL_INCREMENT
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT
 from openpilot.cereal import custom
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
@@ -44,6 +45,45 @@ class TestCruiseSpeed(OpenpilotTestCase):
 
     simulation_steady_state = run_cruise_simulation(cruise_speed, self.personality)
     self.assertAlmostEqual(simulation_steady_state, cruise_speed, delta=.01, msg=f'Did not reach {self.speed} m/s')
+
+
+class TestPreAPPedalCruise(OpenpilotTestCase):
+  def setup_method(self):
+    cp = car.CarParams(brand="tesla", carFingerprint=PREAP_FINGERPRINT, openpilotLongitudinalControl=True, pcmCruise=False)
+    self.helper = VCruiseHelper(cp, custom.CarParamsSP())
+
+  def test_manual_max_across_engagement(self):
+    previous = V_CRUISE_UNSET
+    for enabled, speed_ms, expected in (
+      (False, -1., V_CRUISE_UNSET),
+      (False, 0., 0.),
+      (True, 0., 0.),
+      (True, 1.25, 4.5),
+      (False, 1.25, 4.5),
+      (False, 12.5, 45.),
+      (True, 45., V_CRUISE_MAX),
+      (False, -1., V_CRUISE_UNSET),
+    ):
+      cs = car.CarState(enableLongControl=enabled, cruiseState={"available": True, "speed": speed_ms, "speedCluster": speed_ms})
+      self.helper.update_v_cruise(cs, enabled=enabled, is_metric=True)
+      if enabled:
+        self.helper.initialize_v_cruise(car.CarState(vEgo=25.), V_CRUISE_INITIAL)
+      assert self.helper.v_cruise_kph_last == previous
+      assert self.helper.v_cruise_kph == self.helper.v_cruise_cluster_kph == expected
+      assert self.helper.v_cruise_initialized == (expected != V_CRUISE_UNSET)
+      previous = expected
+
+  def test_button_release_and_speed_limit_do_not_rewrite_max(self):
+    cs = car.CarState(cruiseState={"available": True, "speed": 20., "speedCluster": 20.}, enableLongControl=True)
+    plan = custom.LongitudinalPlanSP.new_message()
+    plan.speedLimit.assist.state = "active"
+    plan.speedLimit.resolver.speedLimitValid = True
+    plan.speedLimit.resolver.speedLimitFinalLast = 15.
+    self.helper.update_speed_limit_assist(False, plan)
+    for pressed in (True, False):
+      cs.buttonEvents = [ButtonEvent(type=ButtonType.accelCruise, pressed=pressed)]
+      self.helper.update_v_cruise(cs, enabled=True, is_metric=False)
+      assert self.helper.v_cruise_kph == self.helper.v_cruise_cluster_kph == 72.
 
 
 # TODO: test pcmCruise and pcmCruiseSpeed

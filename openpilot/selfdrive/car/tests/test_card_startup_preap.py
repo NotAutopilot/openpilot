@@ -10,16 +10,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from opendbc.can import CANPacker
 from opendbc.car.can_definitions import CanData
 from opendbc.car.structs import CarParams
 from opendbc.car.tesla.preap import nap_conf
-from opendbc.car.tesla.values import CAR
+from opendbc.car.tesla.values import CAR, CruiseButtons
 
-from openpilot.cereal import custom, log
+from openpilot.cereal import custom, log, messaging
 from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.car.card import Car, startup_get_car
+from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 
 # Decimal 551 (0x227). The logged cars send 5 bytes; 4 bytes matches nobody.
 _MATCHING_PREAP = CanData(0x227, b"\x00" * 5, 0)
@@ -96,6 +98,94 @@ def test_published_preap_safety_survives_passive_transitions(monkeypatch, enable
       if enabled:
         assert daemon.radar_donor_vin is not None
     assert sizes[-2:] == sizes[2:4]
+
+
+@pytest.mark.parametrize("block", ["passive", "invalid", "no_entry"])
+@pytest.mark.parametrize("hold_ms", [450, 500])
+def test_pedal_gesture_requires_live_entry_permission_through_second_hold(monkeypatch, block, hold_ms):
+  with OpenpilotPrefix():
+    monkeypatch.setattr(Params, "put", partialmethod(Params.put, block=True))
+    params = Params()
+    monkeypatch.setattr(nap_conf, "_params", params)
+    for key in ("NAPForcePreAP", "OpenpilotEnabledToggle", "NAPPedalEnabled", "NAPPedalCalibDone"):
+      params.put_bool(key, True, block=True)
+    params.put("NAPPedalCalibFactor", 0.95)
+    params.put_bool("NAPEnabled", block != "passive", block=True)
+    ci = _startup(params, monkeypatch, _UNRECOGNIZED)
+    daemon = Car(CI=ci, RI=ci.RadarInterface(ci.CP, ci.CP_SP))
+    packer = CANPacker("tesla_preap")
+    now_ms = 1000
+    packet = messaging.new_message("can", 0)
+    events = messaging.new_message("onroadEvents", 0)
+    monkeypatch.setattr(messaging, "drain_sock_raw", lambda _sock, **kwargs: [packet.to_bytes()])
+    monkeypatch.setattr(daemon.sm, "update", lambda _timeout: daemon.sm.update_msgs(now_ms / 1000, [events.as_reader()]))
+
+    def tick(button, *no_entry, blocked=False):
+      nonlocal now_ms, packet, events
+      now_ms += 50
+      daemon._nap_enabled_live = not (blocked and block == "passive")
+      daemon._sync_controls_flag()
+      frames = {
+        "ESP_B": {"ESP_vehicleSpeed": 18, "ESP_vehicleSpeedQF": 3},
+        "BrakeMessage": {"driverBrakeStatus": 1},
+        "DI_state": {"DI_speedUnits": 1},
+        "DI_torque1": {},
+        "DI_torque2": {"DI_gear": 4},
+        "SDM1": {"SDM_bcklDrivStatus": 1},
+        "GTW_carState": {},
+        "STW_ANGLHP_STAT": {},
+        "EPAS_sysStatus": {"EPAS_eacStatus": 1},
+        "STW_ACTN_RQ": {"SpdCtrlLvr_Stat": button},
+      }
+      packet = messaging.new_message("can", len(frames), logMonoTime=now_ms * 1_000_000, valid=True)
+      for frame, (name, values) in zip(packet.can, frames.items(), strict=True):
+        frame.address, frame.dat, frame.src = packer.make_can_msg(name, 0, values)
+      events = messaging.new_message("onroadEvents", len(no_entry), valid=not (blocked and block == "invalid"))
+      for event, name in zip(events.onroadEvents, no_entry, strict=True):
+        event.name = name
+        event.noEntry = True
+      return daemon.state_update()
+
+    def lateral_only(button, *no_entry, blocked=False):
+      cs, intent, _ = tick(button, *no_entry, blocked=blocked)
+      # MAIN is a lateral request. Admission belongs to MADS, not card.
+      assert cs.cruiseState.enabled
+      assert intent.preapLateralIntent == custom.CarStateSP.PreapLateralIntent.mainCruiseRequest
+      assert intent.preapLongitudinalIntent == custom.CarStateSP.PreapLongitudinalIntent.none
+      assert not cs.enableLongControl
+      assert cs.vCruise == cs.vCruiseCluster == V_CRUISE_UNSET
+      return intent.preapIntentSequence
+
+    idle, main = CruiseButtons.IDLE, CruiseButtons.MAIN
+    _, initial, _ = tick(idle, blocked=True)
+    startup = ("selfdriveInitializing",) if block == "no_entry" else ()
+    request = lateral_only(main, *startup, blocked=True)
+    assert request != initial.preapIntentSequence
+    assert lateral_only(main) == request  # Clearing the block isn't another pull.
+    lateral_only(idle)
+
+    # The blocked pull cannot count toward a pair, even inside 400 ms.
+    assert lateral_only(main) != request
+    lateral_only(idle)
+    for _ in range(0, hold_ms, 50):
+      lateral_only(main)
+
+    # Interrupt the second hold just before SET or on the SET sample itself.
+    loading = ("resumeBlocked", "bigModelLoading") if block == "no_entry" else ()
+    interrupted = lateral_only(main, *loading, blocked=True)
+    assert lateral_only(main) == interrupted
+    lateral_only(idle)
+
+    # Only a fresh pair may resume on release or SET at 500 ms. Generic RES
+    # being blocked without a previous speed does not block Pre-AP MAIN.
+    lateral_only(main, "resumeBlocked")
+    lateral_only(idle)
+    for _ in range(0, hold_ms, 50):
+      lateral_only(main)
+    captured, intent, _ = tick(idle if hold_ms < 500 else main)
+    assert captured.enableLongControl
+    assert intent.preapLongitudinalIntent == custom.CarStateSP.PreapLongitudinalIntent.enable
+    assert captured.vCruise == captured.vCruiseCluster == pytest.approx(18.)
 
 
 def test_paused_or_stale_panda_revokes_steer_even_with_active_cruise():

@@ -89,7 +89,7 @@ class PreAPIntentConsumer:
     elif rearm:
       self._stock_cc_pending_seen = pending
 
-  def update(self, record, events, events_sp, apply_longitudinal: bool = True) -> None:
+  def update(self, record, events, events_sp, apply_longitudinal: bool = True, *, allow_pedal_enable: bool = True) -> None:
     sequence = int(record.preapIntentSequence) & UINT32_MASK
     epoch = int(getattr(record, "preapIntentEpoch", 0) or 0)
     pending = self._stock_cc_pending(record)
@@ -123,7 +123,8 @@ class PreAPIntentConsumer:
         events.add(EventName.buttonCancel)
       if _is_intent(record.preapLateralIntent, LateralIntent.mainCruiseRequest):
         events_sp.add(EventNameSP.lkasEnable)
-      if apply_longitudinal and _is_intent(record.preapLongitudinalIntent, LongitudinalIntent.enable):
+      # Consume even a rejected enable. Never defer it, or suppress a cancel or lateral edge with it.
+      if apply_longitudinal and allow_pedal_enable and _is_intent(record.preapLongitudinalIntent, LongitudinalIntent.enable):
         events.add(EventName.buttonEnable)
       self._apply_pending_edge(pending, events, True if force_disable else apply_longitudinal, rearm=True)
       self._apply_stock_cc_state(state, events)

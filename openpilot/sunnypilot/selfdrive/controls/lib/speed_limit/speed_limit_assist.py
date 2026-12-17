@@ -88,6 +88,13 @@ class SpeedLimitAssist:
     self.state = SpeedLimitAssistState.disabled
     self._state_prev = SpeedLimitAssistState.disabled
     self.pcm_op_long = CP.openpilotLongitudinalControl and CP.pcmCruise
+    # Pedal Pre-AP only. Stock, no-pedal, and other brands keep the existing confirm window.
+    self._pedal_preap = (
+      CP.brand == "tesla"
+      and CP.carFingerprint == "TESLA_MODEL_S_PREAP"
+      and CP.openpilotLongitudinalControl
+      and not CP.pcmCruise
+    )
 
     self._plus_hold = 0.
     self._minus_hold = 0.
@@ -146,9 +153,25 @@ class SpeedLimitAssist:
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
 
-  def update_buttons(self, release_toggle: int) -> None:
+  def _drop_confirm_holds(self) -> None:
+    self._plus_hold = 0.
+    self._minus_hold = 0.
+
+  def _pedal_preap_confirm_ready(self, long_active: bool | None) -> bool:
+    # Only accept a speed adjustment made after the prompt appears with longitudinal active.
+    if long_active is False or not self.long_enabled:
+      return False
+    return self.state == SpeedLimitAssistState.preActive
+
+  def update_buttons(self, release_toggle: int, long_active: bool | None = None) -> None:
     released = self._release_toggle_prev ^ release_toggle
     self._release_toggle_prev = release_toggle
+    if self._pedal_preap:
+      if not self._pedal_preap_confirm_ready(long_active):
+        self._drop_confirm_holds()
+        return
+      # MAIN can stay held past the prompt. Its release is never a minus detent.
+      released &= ~(1 << int(ButtonType.setCruise))
     if not released:
       return
     now = time.monotonic()
@@ -382,6 +405,8 @@ class SpeedLimitAssist:
   def update(self, long_enabled: bool, long_override: bool, v_ego: float, a_ego: float, v_cruise_cluster: float, speed_limit: float,
              speed_limit_final_last: float, has_speed_limit: bool, distance: float, events_sp: EventsSP) -> None:
     self.long_enabled = long_enabled
+    if self._pedal_preap and not self.long_enabled:
+      self._drop_confirm_holds()
     self.v_ego = v_ego
     self.a_ego = a_ego
 

@@ -33,7 +33,7 @@ class CarSpecificEventsSP:
     self.preap_intent = PreAPIntentConsumer() if CP.carFingerprint == "TESLA_MODEL_S_PREAP" else None
     self._pedal_authority_loss = PedalAuthorityLossMapper()
 
-  def update(self, CS: structs.CarState, events: Events, CS_SP=None, radar_fault: bool = False):
+  def update(self, CS: structs.CarState, events: Events, CS_SP=None, radar_fault: bool = False, *, allow_pedal_enable: bool = True):
     events_sp = EventsSP()
 
     # Consume each new Pre-AP intent record before the standard state transition.
@@ -42,6 +42,7 @@ class CarSpecificEventsSP:
         self.preap_intent.update(
           CS_SP, events, events_sp,
           apply_longitudinal=bool(self.CP.openpilotLongitudinalControl),
+          allow_pedal_enable=self.CP.pcmCruise or (allow_pedal_enable and CS.enableLongControl),
         )
       lost = False
       if CS_SP is not None:
