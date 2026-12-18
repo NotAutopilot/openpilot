@@ -1,4 +1,4 @@
-"""Fast unit tests for the fork-safe NAP settings backup (no native Params needed)."""
+"""Unit tests for the fork-safe NAP settings backup (no native Params needed)."""
 from __future__ import annotations
 
 import json
@@ -13,15 +13,51 @@ from openpilot.selfdrive.nap.settings_backup import backup as bk
 REPO_ROOT = Path(__file__).resolve().parents[4]
 PARAMS_KEYS_H = REPO_ROOT / "common" / "params_keys.h"
 
-# Defaults as declared in common/params_keys.h / opendbc nap_params DEFAULTS.
+# opendbc nap_params DEFAULTS (Reset to Defaults table).
 FEATURE_DEFAULTS = {
   "NAPAdaptiveAccel": True,
-  "NAPFollowDistance": 4,
-  # Hardware entries are present in the real DEFAULTS table and must be ignored by reset.
   "NAPPedalEnabled": False,
+  "NAPFollowDistance": 4,
+  "NAPPedalProfile": 4,
+  "NAPPedalCanBus": 2,
   "NAPPedalCalibDone": False,
+  "NAPPedalCalibMin": -3.0,
+  "NAPPedalCalibMax": 99.6,
+  "NAPPedalCalibFactor": 1.0,
+  "NAPPedalCalibZero": 0.0,
   "NAPRadarEnabled": False,
+  "NAPRadarBehindNosecone": False,
+  "NAPRadarOffset": 0.0,
+  "NAPiBoosterEnabled": False,
+  "NAPBrakeFactor": 1.0,
   "NAPForcePreAP": False,
+}
+
+# manager default-fill for keys that declare a default in params_keys.h.
+DECLARED_DEFAULTS = {
+  "NAPBrakeFactor": 1.0, "NAPFollowDistance": 4, "NAPForcePreAP": True,
+  "NAPPedalCalibFactor": 1.0, "NAPPedalCalibMax": 99.6, "NAPPedalCalibMin": -3.0,
+  "NAPPedalCalibZero": 0.0, "NAPPedalCanBus": 2, "NAPAdaptiveAccel": True,
+  "NAPPedalProfile": 4, "NAPRadarOffset": 0.0,
+}
+
+LIVE = {
+  "NAPPedalEnabled": True,
+  "NAPPedalCanBus": 0,
+  "NAPPedalProfile": 3,
+  "NAPPedalCalibDone": True,
+  "NAPPedalCalibFactor": 1.25,
+  "NAPPedalCalibMax": 98.0,
+  "NAPPedalCalibMin": -2.5,
+  "NAPPedalCalibZero": 0.4,
+  "NAPRadarEnabled": True,
+  "NAPRadarBehindNosecone": True,
+  "NAPRadarOffset": -0.27,
+  "NAPiBoosterEnabled": False,
+  "NAPBrakeFactor": 1.5,
+  "NAPForcePreAP": True,
+  "NAPAdaptiveAccel": False,
+  "NAPFollowDistance": 6,
 }
 
 
@@ -45,8 +81,69 @@ class FakeParams:
     self.values.pop(key, None)
 
 
+class Device:
+  """A simulated comma: /data/params plus /data/media/0."""
+
+  def __init__(self, root: Path, monkeypatch):
+    self.root = root
+    self.mp = monkeypatch
+    self.params = FakeParams()
+
+  @property
+  def hw(self) -> Path:
+    return self.root / "car_hardware_backup.json"
+
+  def fork_file(self, fork_id: str) -> Path:
+    return self.root / fork_id / "settings_backup.json"
+
+  def use(self, fork_id: str, extra_hw: dict | None = None, features: tuple | None = None):
+    self.mp.setattr(bk, "FORK_ID", fork_id)
+    self.mp.setattr(bk, "EXTRA_SHARED_HARDWARE_KEYS", tuple(extra_hw or ()))
+    if features is not None:
+      self.mp.setattr(bk, "FORK_FEATURE_KEYS", tuple(features))
+
+  def boot(self, fork_id: str = "nap", **kw) -> FakeParams:
+    kw.setdefault("features", ("NAPAdaptiveAccel", "NAPFollowDistance"))
+    self.use(fork_id, **kw)
+    bk.restore_settings_backup(self.params)
+    for k, v in DECLARED_DEFAULTS.items():
+      if self.params.get(k) is None:
+        self.params.values[k] = v
+    bk.save_settings_backup(self.params)
+    return self.params
+
+  def wipe_params(self):
+    """Stock openpilot / non-NAP fork clears /data/params."""
+    self.params = FakeParams()
+
+  def offroad_transition(self):
+    bk.save_settings_backup(self.params)
+
+
+FORK_X_HW = ("NAPExtraHW", "NAPRadarVIN")
+FORK_X_FEATURES = ("FXFeature", "FXOther")
+
+
+def read(path: Path) -> dict:
+  return json.loads(path.read_text())
+
+
+def write_doc(path: Path, params, **meta) -> None:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(json.dumps({"version": 1, **meta, "params": params}))
+
+
+@pytest.fixture
+def dev(tmp_path, monkeypatch):
+  monkeypatch.setenv("NAP_FORK_DATA_ROOT", str(tmp_path / "media"))
+  monkeypatch.setattr(bk, "FORK_ID", "nap")
+  monkeypatch.setattr(bk, "EXTRA_SHARED_HARDWARE_KEYS", ())
+  monkeypatch.setattr(bk, "FORK_FEATURE_KEYS", ("NAPAdaptiveAccel", "NAPFollowDistance"))
+  (tmp_path / "media").mkdir()
+  return Device(tmp_path / "media", monkeypatch)
+
+
 def parse_nap_keys_from_header() -> dict[str, tuple[str, str]]:
-  """Return {key: (flags, type)} for every NAP* key declared in params_keys.h."""
   text = PARAMS_KEYS_H.read_text()
   out = {}
   for m in re.finditer(r'\{\s*"(NAP[A-Za-z0-9_]*)"\s*,\s*\{\s*([^,}]+?)\s*,\s*([A-Z]+)', text):
@@ -54,226 +151,519 @@ def parse_nap_keys_from_header() -> dict[str, tuple[str, str]]:
   return out
 
 
-def header_types() -> dict[str, str]:
-  return {k: t for k, (_, t) in parse_nap_keys_from_header().items()}
-
-
-LIVE = {
-  "NAPPedalEnabled": True,
-  "NAPPedalCanBus": 0,
-  "NAPPedalProfile": 3,
-  "NAPPedalCalibDone": True,
-  "NAPPedalCalibFactor": 1.25,
-  "NAPPedalCalibMax": 98.0,
-  "NAPPedalCalibMin": -2.5,
-  "NAPPedalCalibZero": 0.4,
-  "NAPRadarEnabled": True,
-  "NAPRadarBehindNosecone": True,
-  "NAPRadarOffset": -0.27,
-  "NAPiBoosterEnabled": False,
-  "NAPBrakeFactor": 1.5,
-  "NAPForcePreAP": True,
-  "NAPAdaptiveAccel": False,
-  "NAPFollowDistance": 6,
-}
-
-
-# --- key classification ------------------------------------------------------
+# --- classification & layout -------------------------------------------------
 
 def test_key_classification_matches_params_header():
   declared = parse_nap_keys_from_header()
-  assert declared, "no NAP* keys found in params_keys.h"
   persistent = {k for k, (flags, _) in declared.items() if "PERSISTENT" in flags}
-  shared = set(bk.SHARED_HARDWARE_NAP_KEYS)
-  feature = set(bk.FORK_FEATURE_KEYS)
-
-  assert not (shared & feature), "a key cannot be both shared hardware and fork feature"
-  assert shared | feature == persistent, (
-    f"missing: {sorted(persistent - shared - feature)}, extra: {sorted((shared | feature) - persistent)}")
-  # Every transient NAP key is known and excluded.
-  transient = set(declared) - persistent
-  assert transient == set(bk.TRANSIENT_NAP_KEYS)
-  assert not (transient & (shared | feature))
+  shared, feature = set(bk.SHARED_HARDWARE_NAP_KEYS), set(bk.FORK_FEATURE_KEYS)
+  assert len(shared) == 14 and len(feature) == 2
+  assert not (shared & feature)
+  assert shared | feature == persistent
+  assert set(declared) - persistent == set(bk.TRANSIENT_NAP_KEYS)
 
 
 def test_key_types_match_params_header():
-  types = header_types()
+  types = {k: t for k, (_, t) in parse_nap_keys_from_header().items()}
   for key in bk.ALL_BACKED_UP_KEYS:
-    if key in bk._BOOL_KEYS:
-      assert types[key] == "BOOL", key
-    elif key in bk._INT_KEYS:
-      assert types[key] == "INT", key
-    elif key in bk._FLOAT_KEYS:
-      assert types[key] == "FLOAT", key
-    else:
-      pytest.fail(f"{key} has no declared type in backup.py")
-  typed = bk._BOOL_KEYS | bk._INT_KEYS | bk._FLOAT_KEYS
-  assert typed == set(bk.ALL_BACKED_UP_KEYS)
+    assert types[key].lower() == bk._key_type(key), key
 
 
-def test_upstream_fork_identity_is_nap():
+def test_two_file_layout(dev):
   assert bk.FORK_ID == "nap"
-  assert len(bk.SHARED_HARDWARE_NAP_KEYS) == 14
-  assert len(bk.FORK_FEATURE_KEYS) == 2
+  assert bk.hardware_backup_path() == str(dev.hw)
+  assert bk.backup_path() == str(dev.fork_file("nap"))
+  assert bk.backup_path("forkx") == str(dev.fork_file("forkx"))
 
 
-# --- paths / fork isolation --------------------------------------------------
-
-def test_backup_path_uses_fork_id(tmp_path, monkeypatch):
-  monkeypatch.delenv("NAP_SETTINGS_BACKUP_PATH", raising=False)
-  monkeypatch.setenv("NAP_FORK_DATA_ROOT", str(tmp_path))
-  assert bk.backup_path() == str(tmp_path / "nap" / "settings_backup.json")
-  assert bk.fork_data_dir("myfork") == str(tmp_path / "myfork")
-
-
-def test_downstream_fork_id_isolation(tmp_path, monkeypatch):
-  monkeypatch.delenv("NAP_SETTINGS_BACKUP_PATH", raising=False)
-  monkeypatch.setenv("NAP_FORK_DATA_ROOT", str(tmp_path))
-  nap_params = FakeParams(LIVE)
-  assert bk.save_settings_backup(nap_params)
-  nap_file = tmp_path / "nap" / "settings_backup.json"
-  before = nap_file.read_text()
-
-  # A downstream fork with its own FORK_ID writes only to its own folder.
-  monkeypatch.setattr(bk, "FORK_ID", "myfork")
-  other = dict(LIVE, NAPFollowDistance=2)
-  assert bk.save_settings_backup(FakeParams(other))
-  my_file = tmp_path / "myfork" / "settings_backup.json"
-  assert my_file.exists()
-  assert json.loads(my_file.read_text())["fork_id"] == "myfork"
-  assert nap_file.read_text() == before
-  assert sorted(p.name for p in tmp_path.iterdir()) == ["myfork", "nap"]
+def test_save_splits_hardware_and_features(dev):
+  dev.params = FakeParams(dict(LIVE, NAPScriptRunning=True))
+  assert bk.save_settings_backup(dev.params)
+  hw = read(dev.hw)["params"]
+  feat = read(dev.fork_file("nap"))
+  assert hw == {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}
+  assert feat["params"] == {k: LIVE[k] for k in bk.FORK_FEATURE_KEYS}
+  assert feat["fork_id"] == "nap"
+  # Unchanged second save writes nothing.
+  assert bk.save_settings_backup(dev.params) is False
 
 
-# --- save --------------------------------------------------------------------
-
-def test_save_writes_all_keys_atomically(tmp_path):
-  path = tmp_path / "nap" / "settings_backup.json"
-  assert bk.save_settings_backup(FakeParams(LIVE), path=str(path)) is True
-  data = json.loads(path.read_text())
-  assert data["version"] == bk.BACKUP_VERSION
-  assert data["fork_id"] == "nap"
-  assert data["params"] == LIVE
-  # No temp files left behind.
-  assert [p.name for p in path.parent.iterdir()] == ["settings_backup.json"]
-  # Unchanged snapshot is not rewritten.
-  assert bk.save_settings_backup(FakeParams(LIVE), path=str(path)) is False
+def test_downstream_fork_isolation(dev):
+  dev.params = FakeParams(LIVE)
+  bk.save_settings_backup(dev.params)
+  nap_before = dev.fork_file("nap").read_text()
+  dev.use("forkx", FORK_X_HW, FORK_X_FEATURES)
+  bk.save_settings_backup(FakeParams({"FXFeature": 1, "NAPExtraHW": 7}))
+  assert dev.fork_file("nap").read_text() == nap_before
+  assert read(dev.fork_file("forkx"))["params"] == {"FXFeature": 1}
+  assert sorted(p.name for p in dev.root.iterdir() if p.is_dir()) == ["forkx", "nap"]
+  assert dev.hw.exists()
 
 
-def test_save_replaces_existing_file_atomically(tmp_path, monkeypatch):
-  path = tmp_path / "settings_backup.json"
-  bk.save_settings_backup(FakeParams(LIVE), path=str(path))
-  replaced = []
-  real_replace = os.replace
+def test_invalid_fork_id_disables_feature_file_but_not_hardware(dev, monkeypatch):
+  monkeypatch.setattr(bk, "FORK_ID", "../evil")
+  dev.params = FakeParams(LIVE)
+  bk.save_settings_backup(dev.params)
+  assert dev.hw.exists()
+  assert not (dev.root.parent / "evil").exists()
+  dev.wipe_params()
+  assert bk.restore_settings_backup(dev.params) == 14
+
+
+# --- atomicity, .bak ------------------------------------------------------------
+
+def test_atomic_write_uses_unique_temp_and_leaves_none(dev, monkeypatch):
+  seen = []
+  real = os.replace
 
   def spy(src, dst):
-    # Before the rename the previous backup is still intact.
-    assert json.loads(Path(dst).read_text())["params"]["NAPFollowDistance"] == 6
-    replaced.append((src, dst))
-    return real_replace(src, dst)
+    seen.append(os.path.basename(src))
+    return real(src, dst)
 
   monkeypatch.setattr(bk.os, "replace", spy)
-  bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=3)), path=str(path))
-  assert len(replaced) == 1
-  assert json.loads(path.read_text())["params"]["NAPFollowDistance"] == 3
+  bk.save_settings_backup(FakeParams(LIVE))
+  bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=2)))
+  assert seen and all(str(os.getpid()) in n and n.endswith(".tmp") for n in seen)
+  leftovers = list(dev.root.rglob("*.tmp"))
+  assert leftovers == []
 
 
-def test_save_ignores_transient_and_unknown_keys(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  bk.save_settings_backup(FakeParams(dict(LIVE, NAPScriptRunning=True, IsMetric=True)), path=str(path))
-  saved = json.loads(path.read_text())["params"]
-  assert "NAPScriptRunning" not in saved
-  assert "IsMetric" not in saved
+def test_bak_keeps_previous_good_version(dev):
+  bk.save_settings_backup(FakeParams(LIVE))
+  bk.save_settings_backup(FakeParams(dict(LIVE, NAPPedalCalibFactor=2.0, NAPFollowDistance=2)))
+  assert read(Path(str(dev.hw) + ".bak"))["params"]["NAPPedalCalibFactor"] == 1.25
+  assert read(Path(str(dev.fork_file("nap")) + ".bak"))["params"]["NAPFollowDistance"] == 6
 
 
-# --- restore -----------------------------------------------------------------
-
-def _boot(params, path):
-  """Simulate manager_init ordering: restore, then fill declared defaults."""
-  restored = bk.restore_settings_backup(params, path=str(path))
-  defaults = {"NAPForcePreAP": True, "NAPPedalCanBus": 2, "NAPAdaptiveAccel": True,
-              "NAPFollowDistance": 4, "NAPBrakeFactor": 1.0, "NAPRadarOffset": 0.0}
-  for k, v in defaults.items():
-    if params.get(k) is None:
-      params.values[k] = v
-  bk.save_settings_backup(params, path=str(path))
-  return restored
-
-
-def test_boot_restore_does_not_clobber_live_values(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  bk.save_settings_backup(FakeParams(LIVE), path=str(path))
-  live = FakeParams(dict(LIVE, NAPFollowDistance=2, NAPRadarOffset=0.1, NAPPedalEnabled=False))
-  restored = _boot(live, path)
-  assert restored == 0
-  assert live.values["NAPFollowDistance"] == 2
-  assert live.values["NAPRadarOffset"] == 0.1
-  assert live.values["NAPPedalEnabled"] is False
-  # Backup follows the live values afterwards.
-  saved = json.loads(path.read_text())["params"]
-  assert saved["NAPFollowDistance"] == 2
+def test_corrupt_primary_falls_back_to_bak_and_does_not_poison_bak(dev):
+  bk.save_settings_backup(FakeParams(LIVE))
+  bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=5, NAPPedalCalibFactor=1.5)))
+  dev.hw.write_text("{\"params\": {")  # truncated
+  dev.fork_file("nap").write_bytes(b"\x00\xff garbage")
+  dev.wipe_params()
+  dev.boot()
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.25
+  assert dev.params.values["NAPFollowDistance"] == 6  # .bak of feature file
+  # The corrupt primary was not copied over the good .bak.
+  assert read(Path(str(dev.hw) + ".bak"))["params"]["NAPPedalCalibFactor"] == 1.25
 
 
-def test_hardware_keys_recovered_after_wipe(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  bk.save_settings_backup(FakeParams(LIVE), path=str(path))
-  wiped = FakeParams()  # a non-NAP fork switch cleared /data/params
-  restored = _boot(wiped, path)
-  assert restored == len(LIVE)
-  assert wiped.values == LIVE
+def test_hardware_falls_back_to_legacy_fork_file(dev):
+  # Backup written by the previous single-file version: hardware + features together.
+  write_doc(dev.fork_file("nap"), LIVE, fork_id="nap")
+  dev.boot()
+  for k, v in LIVE.items():
+    assert dev.params.values[k] == v, k
+  # Migrated into the shared file.
+  assert read(dev.hw)["params"]["NAPPedalCalibFactor"] == 1.25
 
 
-def test_partial_wipe_restores_only_missing_keys(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  bk.save_settings_backup(FakeParams(LIVE), path=str(path))
-  partial = FakeParams({"NAPFollowDistance": 1, "NAPPedalCanBus": 2})
-  _boot(partial, path)
-  assert partial.values["NAPFollowDistance"] == 1
-  assert partial.values["NAPPedalCanBus"] == 2
-  for key in bk.SHARED_HARDWARE_NAP_KEYS:
-    if key != "NAPPedalCanBus":
-      assert partial.values[key] == LIVE[key], key
+def test_shared_file_wins_over_legacy_fork_file(dev):
+  write_doc(dev.fork_file("nap"), dict(LIVE, NAPPedalCanBus=0), fork_id="nap")
+  write_doc(dev.hw, {"NAPPedalCanBus": 2})
+  dev.boot()
+  assert dev.params.values["NAPPedalCanBus"] == 2
 
 
-def test_restore_ignores_keys_outside_lists_and_corrupt_files(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  path.write_text(json.dumps({"version": 1, "params": {"DongleId": "abc", "NAPScriptRunning": True,
-                                                     "NAPFollowDistance": 5}}))
-  p = FakeParams()
-  assert bk.restore_settings_backup(p, path=str(path)) == 1
-  assert p.values == {"NAPFollowDistance": 5}
+# --- forward / backward compatibility ------------------------------------------
 
-  path.write_text("{not json")
-  p = FakeParams()
-  assert bk.restore_settings_backup(p, path=str(path)) == 0
-  assert p.values == {}
-
-  assert bk.restore_settings_backup(FakeParams(), path=str(tmp_path / "missing.json")) == 0
-
-
-def test_first_boot_without_backup_creates_it(tmp_path):
-  path = tmp_path / "nap" / "settings_backup.json"
-  p = FakeParams()
-  assert _boot(p, path) == 0
-  assert path.exists()
+def test_older_fork_preserves_unknown_hardware_keys(dev):
+  write_doc(dev.hw, {"NAPPedalCanBus": 0, "NAPExtraHW": 7, "NAPRadarVIN": "5YJ", "NAPHUDBrightness": 0.5,
+                     "NAPEPAS*weird key": {"nested": [1, 2]}}, future_field={"x": 1})
+  dev.params = FakeParams(dict(LIVE, NAPPedalCanBus=2))
+  bk.save_settings_backup(dev.params)
+  doc = read(dev.hw)
+  assert doc["params"]["NAPExtraHW"] == 7
+  assert doc["params"]["NAPRadarVIN"] == "5YJ"
+  assert doc["params"]["NAPHUDBrightness"] == 0.5
+  assert doc["params"]["NAPEPAS*weird key"] == {"nested": [1, 2]}
+  assert doc["future_field"] == {"x": 1}
+  assert doc["params"]["NAPPedalCanBus"] == 2
 
 
-# --- reset -------------------------------------------------------------------
+def test_unknown_keys_survive_corrupt_primary_via_bak(dev):
+  write_doc(dev.hw, {"NAPExtraHW": 7})
+  Path(str(dev.hw) + ".bak").write_text(dev.hw.read_text())
+  dev.hw.write_text("corrupt")
+  bk.save_settings_backup(FakeParams(LIVE))
+  assert read(dev.hw)["params"]["NAPExtraHW"] == 7
 
-def test_reset_preserves_shared_hardware_and_updates_backup(tmp_path):
-  path = tmp_path / "settings_backup.json"
-  p = FakeParams(LIVE)
-  bk.save_settings_backup(p, path=str(path))
-  reset = bk.reset_feature_settings_to_defaults(p, FEATURE_DEFAULTS, path=str(path))
+
+def test_unset_live_key_does_not_erase_backup(dev):
+  bk.save_settings_backup(FakeParams(LIVE))
+  partial = dict(LIVE)
+  del partial["NAPPedalCalibFactor"]
+  bk.save_settings_backup(FakeParams(partial))
+  assert read(dev.hw)["params"]["NAPPedalCalibFactor"] == 1.25
+
+
+def test_newer_feature_keys_in_fork_file_preserved(dev):
+  write_doc(dev.fork_file("nap"), {"NAPFollowDistance": 3, "NAPFutureFeature": True}, fork_id="nap")
+  bk.save_settings_backup(FakeParams(LIVE))
+  assert read(dev.fork_file("nap"))["params"]["NAPFutureFeature"] is True
+
+
+# --- corrupt / hostile input -----------------------------------------------------
+
+HOSTILE = [
+  b"",
+  b"{",
+  b"{\"params\": {\"NAPFollowDistance\": 3",
+  b"\x00\x01\xff\xfe",
+  b"[]",
+  b"5",
+  b"null",
+  b"\"str\"",
+  b"{\"params\": []}",
+  b"{\"params\": 3}",
+  b"{\"params\": null}",
+  b"{}",
+  b"[" * 100000 + b"]" * 100000,
+]
+
+
+@pytest.mark.parametrize("blob", HOSTILE)
+def test_hostile_files_never_crash(dev, blob):
+  dev.hw.write_bytes(blob)
+  Path(str(dev.hw) + ".bak").write_bytes(blob)
+  dev.fork_file("nap").parent.mkdir(parents=True, exist_ok=True)
+  dev.fork_file("nap").write_bytes(blob)
+  Path(str(dev.fork_file("nap")) + ".bak").write_bytes(blob)
+  dev.wipe_params()
+  assert bk.restore_settings_backup(dev.params) == 0
+  dev.params.values.update(LIVE)
+  bk.save_settings_backup(dev.params)
+  assert bk.reset_feature_settings_to_defaults(dev.params, FEATURE_DEFAULTS) is not None
+  # Saving recovered a valid shared file from live values.
+  dev.wipe_params()
+  dev.boot()
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.25
+
+
+def test_oversized_file_ignored(dev):
+  dev.hw.write_text(" " * (bk.MAX_BACKUP_BYTES + 10))
+  assert bk._read_doc(str(dev.hw)) is None
+
+
+BAD_VALUES = ["abc", {"a": 1}, [1], None, float("nan"), float("inf"), -float("inf")]
+
+
+def test_one_bad_key_does_not_block_siblings(dev):
+  hw = {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}
+  hw.update({"NAPPedalCalibFactor": "abc", "NAPPedalEnabled": {"x": 1}, "NAPRadarOffset": float("nan"),
+             "NAPBrakeFactor": float("inf"), "NAPPedalCanBus": 2.5, "NAPPedalProfile": 2 ** 40})
+  dev.hw.write_text(json.dumps({"version": 1, "params": hw}))
+  write_doc(dev.fork_file("nap"), {"NAPFollowDistance": "abc", "NAPAdaptiveAccel": [True]})
+  dev.boot()
+  bad = {"NAPPedalCalibFactor", "NAPPedalEnabled", "NAPRadarOffset", "NAPBrakeFactor", "NAPPedalCanBus", "NAPPedalProfile"}
+  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+    if k not in bad:
+      assert dev.params.values[k] == LIVE[k], k
+  # Bad keys fell through to declared defaults (or stayed unset).
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.0
+  assert dev.params.values.get("NAPPedalEnabled") is None
+  assert dev.params.values["NAPFollowDistance"] == 4
+  assert dev.params.values["NAPAdaptiveAccel"] is True
+
+
+def test_bad_primary_value_falls_through_to_bak_per_key(dev):
+  write_doc(Path(str(dev.hw) + ".bak"), {"NAPPedalCalibFactor": 1.25})
+  write_doc(dev.hw, {"NAPPedalCalibFactor": "abc", "NAPRadarOffset": -0.27})
+  dev.boot()
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.25
+  assert dev.params.values["NAPRadarOffset"] == -0.27
+
+
+def test_numeric_strings_and_bool_forms_accepted(dev):
+  write_doc(dev.hw, {"NAPPedalCalibFactor": "1.25", "NAPPedalCanBus": "0", "NAPPedalEnabled": "1",
+                     "NAPRadarEnabled": "false", "NAPRadarBehindNosecone": 0})
+  dev.boot()
+  v = dev.params.values
+  assert v["NAPPedalCalibFactor"] == 1.25 and v["NAPPedalCanBus"] == 0
+  assert v["NAPPedalEnabled"] is True and v["NAPRadarEnabled"] is False and v["NAPRadarBehindNosecone"] is False
+
+
+# --- value fidelity -------------------------------------------------------------
+
+def test_false_zero_values_preserved(dev):
+  off = dict(LIVE, NAPPedalEnabled=False, NAPRadarEnabled=False, NAPPedalCalibDone=False,
+             NAPiBoosterEnabled=False, NAPForcePreAP=False, NAPAdaptiveAccel=False,
+             NAPPedalCanBus=0, NAPPedalProfile=0, NAPRadarOffset=0.0, NAPPedalCalibZero=0.0)
+  bk.save_settings_backup(FakeParams(off))
+  assert read(dev.hw)["params"]["NAPForcePreAP"] is False
+  dev.wipe_params()
+  dev.boot()
+  for k, v in off.items():
+    assert dev.params.values[k] == v and type(dev.params.values[k]) is type(v), k
+
+
+# --- live precedence --------------------------------------------------------------
+
+def test_live_params_win_and_update_shared_file(dev):
+  bk.save_settings_backup(FakeParams(LIVE))  # old backup: bus 0
+  dev.params = FakeParams(dict(LIVE, NAPPedalCanBus=2, NAPRadarOffset=0.5))  # Fork B changed live values
+  dev.boot("nap")
+  assert dev.params.values["NAPPedalCanBus"] == 2
+  assert dev.params.values["NAPRadarOffset"] == 0.5
+  assert read(dev.hw)["params"]["NAPPedalCanBus"] == 2
+  assert read(dev.hw)["params"]["NAPRadarOffset"] == 0.5
+
+
+# --- filesystem failures ----------------------------------------------------------
+
+def test_media_root_is_a_file(dev):
+  import shutil
+  shutil.rmtree(dev.root)
+  dev.root.write_text("not a dir")
+  dev.params = FakeParams(LIVE)
+  assert bk.restore_settings_backup(dev.params) == 0
+  assert bk.save_settings_backup(dev.params) is False
+  assert bk.reset_feature_settings_to_defaults(dev.params, FEATURE_DEFAULTS) == ["NAPAdaptiveAccel", "NAPFollowDistance"]
+
+
+def test_missing_parent_dirs_are_created(dev):
+  import shutil
+  shutil.rmtree(dev.root)
+  assert bk.save_settings_backup(FakeParams(LIVE))
+  assert dev.hw.exists() and dev.fork_file("nap").exists()
+
+
+@pytest.mark.parametrize("errno_name", ["EROFS", "EACCES", "ENOSPC"])
+def test_write_failures_are_graceful(dev, monkeypatch, errno_name):
+  import errno as errno_mod
+  err = getattr(errno_mod, errno_name)
+  bk.save_settings_backup(FakeParams(LIVE))
+  before = dev.hw.read_text()
+
+  def fail(*a, **k):
+    raise OSError(err, os.strerror(err))
+
+  monkeypatch.setattr(bk.os, "replace", fail)
+  assert bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=1))) is False
+  assert dev.hw.read_text() == before
+  assert list(dev.root.rglob("*.tmp")) == []
+  dev.wipe_params()
+  assert bk.restore_settings_backup(dev.params) >= 14
+
+
+def test_unreadable_file_permission_denied(dev, monkeypatch):
+  bk.save_settings_backup(FakeParams(LIVE))
+  real_open = open
+
+  def fail_open(path, *a, **k):
+    if str(path).endswith(".json") or str(path).endswith(".bak"):
+      raise PermissionError(13, "denied")
+    return real_open(path, *a, **k)
+
+  monkeypatch.setattr("builtins.open", fail_open)
+  dev.wipe_params()
+  assert bk.restore_settings_backup(dev.params) == 0
+  assert bk.save_settings_backup(FakeParams(LIVE)) in (True, False)
+
+
+def test_params_errors_never_raise(dev):
+  class Broken:
+    def get(self, key):
+      raise RuntimeError("boom")
+
+    def put(self, key, value):
+      raise RuntimeError("boom")
+
+    def put_bool(self, key, value):
+      raise RuntimeError("boom")
+
+  bk.save_settings_backup(FakeParams(LIVE))
+  assert bk.restore_settings_backup(Broken()) == 0
+  assert bk.save_settings_backup(Broken()) is False
+  assert bk.reset_feature_settings_to_defaults(Broken(), FEATURE_DEFAULTS) == []
+  assert bk.restore_settings_backup(None) == 0
+  assert bk.save_settings_backup(None) is False
+
+
+def test_concurrent_saves_keep_files_valid(dev):
+  import threading
+  errors = []
+
+  def worker(i):
+    try:
+      for j in range(20):
+        bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=(i + j) % 7 + 1, NAPPedalProfile=i % 4)))
+        bk.restore_settings_backup(FakeParams())
+    except Exception as e:  # pragma: no cover
+      errors.append(e)
+
+  threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+  for t in threads:
+    t.start()
+  for t in threads:
+    t.join()
+  assert errors == []
+  assert isinstance(read(dev.hw)["params"], dict)
+  assert isinstance(read(dev.fork_file("nap"))["params"], dict)
+
+
+# --- reset -------------------------------------------------------------------------
+
+def test_reset_preserves_hardware_and_shared_file(dev):
+  dev.params = FakeParams(LIVE)
+  bk.save_settings_backup(dev.params)
+  doc = read(dev.hw)
+  doc["params"]["NAPExtraHW"] = 9
+  dev.hw.write_text(json.dumps(doc))
+  hw_before = dev.hw.read_text()
+  reset = bk.reset_feature_settings_to_defaults(dev.params, FEATURE_DEFAULTS)
   assert sorted(reset) == ["NAPAdaptiveAccel", "NAPFollowDistance"]
-  assert p.values["NAPAdaptiveAccel"] is True
-  assert p.values["NAPFollowDistance"] == 4
-  for key in bk.SHARED_HARDWARE_NAP_KEYS:
-    assert p.values[key] == LIVE[key], key
-  saved = json.loads(path.read_text())["params"]
-  assert saved["NAPFollowDistance"] == 4
-  assert saved["NAPPedalCalibFactor"] == LIVE["NAPPedalCalibFactor"]
+  assert dev.hw.read_text() == hw_before
+  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+    assert dev.params.values[k] == LIVE[k], k
+  dev.boot()  # reboot must not bring back pre-reset feature values
+  assert dev.params.values["NAPFollowDistance"] == 4
+  assert dev.params.values["NAPAdaptiveAccel"] is True
 
-  # Next boot must not bring the pre-reset feature values back.
-  _boot(p, path)
-  assert p.values["NAPFollowDistance"] == 4
+
+# --- multi-fork lifecycle -------------------------------------------------------------
+
+def test_scenario_a_multi_fork_lifecycle(dev):
+  # Fresh NAP install -> configure pedal/radar.
+  dev.boot("nap")
+  dev.params.values.update(LIVE)
+  bk.save_settings_backup(dev.params)
+
+  # Switch to downstream Fork X (extra hardware key + its own features).
+  dev.boot("forkx", extra_hw=FORK_X_HW, features=FORK_X_FEATURES)
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.25  # shared hardware carried over live
+  dev.params.values.update({"FXFeature": 42, "FXOther": "hello", "NAPExtraHW": 3})
+  bk.save_settings_backup(dev.params)
+  # Modify pedal + NAPExtraHW in Fork X.
+  dev.params.values.update({"NAPPedalCalibFactor": 1.75, "NAPPedalCanBus": 2, "NAPExtraHW": 8})
+  bk.save_settings_backup(dev.params)
+
+  # Switch to stock openpilot: full /data/params wipe.
+  dev.wipe_params()
+
+  # Boot back into NAP.
+  dev.boot("nap")
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.75  # Fork X's updated pedal
+  assert dev.params.values["NAPPedalCanBus"] == 2
+  assert dev.params.values["NAPFollowDistance"] == 6  # NAP's own feature settings
+  assert dev.params.values["NAPAdaptiveAccel"] is False
+  assert read(dev.hw)["params"]["NAPExtraHW"] == 8  # preserved for Fork X
+  assert "FXFeature" not in dev.params.values
+
+  # Switch back to Fork X.
+  dev.wipe_params()
+  dev.boot("forkx", extra_hw=FORK_X_HW, features=FORK_X_FEATURES)
+  assert dev.params.values["NAPExtraHW"] == 8
+  assert dev.params.values["FXFeature"] == 42
+  assert dev.params.values["FXOther"] == "hello"
+  assert dev.params.values["NAPPedalCalibFactor"] == 1.75
+
+
+def test_scenario_a_fork_x_without_declaring_extra_hw_still_keeps_it(dev):
+  # Even a fork that does not list NAPExtraHW never strips it from the shared file.
+  write_doc(dev.hw, {"NAPExtraHW": 8})
+  dev.boot("nap")
+  dev.params.values["NAPRadarOffset"] = 0.2
+  bk.save_settings_backup(dev.params)
+  assert read(dev.hw)["params"]["NAPExtraHW"] == 8
+
+
+def test_scenario_b_calibration_script_saved_on_offroad_transition(dev):
+  dev.params = FakeParams(LIVE)
+  bk.save_settings_backup(dev.params)
+  doc = read(dev.hw)
+  doc["params"]["NAPHUDMode"] = 2
+  dev.hw.write_text(json.dumps(doc))
+  # Pedal calibration script writes new calibration values.
+  dev.params.values.update({"NAPPedalCalibMin": -1.1, "NAPPedalCalibMax": 97.2, "NAPPedalCalibZero": 0.2,
+                            "NAPPedalCalibFactor": 1.9, "NAPPedalCalibDone": True})
+  dev.offroad_transition()
+  hw = read(dev.hw)["params"]
+  assert hw["NAPPedalCalibFactor"] == 1.9 and hw["NAPPedalCalibMin"] == -1.1
+  assert hw["NAPHUDMode"] == 2
+
+
+def test_scenario_c_reset_to_defaults(dev):
+  dev.params = FakeParams(LIVE)
+  bk.save_settings_backup(dev.params)
+  hw_before = dev.hw.read_bytes()
+  bk.reset_feature_settings_to_defaults(dev.params, FEATURE_DEFAULTS)
+  assert dev.hw.read_bytes() == hw_before
+  dev.boot()
+  assert dev.params.values["NAPFollowDistance"] == 4
+  assert dev.params.values["NAPAdaptiveAccel"] is True
+  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+    assert dev.params.values[k] == LIVE[k], k
+  assert dev.hw.read_bytes() == hw_before
+
+
+def test_scenario_d_comma_four_deferred_save(dev):
+  """Run the comma four deferred-save helpers with stubbed gui_app / Params."""
+  import ast
+  src = (REPO_ROOT / "selfdrive" / "ui" / "mici" / "layouts" / "settings" / "nap.py").read_text()
+  tree = ast.parse(src)
+  wanted = {"_save_backup_after_write", "_save_backup_now", "_chain"}
+  funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+  assert {f.name for f in funcs} == wanted
+
+  ticks = []
+
+  class GuiApp:
+    def add_nav_stack_tick(self, fn):
+      if fn not in ticks:
+        ticks.append(fn)
+
+    def remove_nav_stack_tick(self, fn):
+      if fn in ticks:
+        ticks.remove(fn)
+
+  live = FakeParams(LIVE)
+  ns = {"gui_app": GuiApp(), "Params": lambda: live, "save_settings_backup": bk.save_settings_backup}
+  exec(compile(ast.Module(body=funcs, type_ignores=[]), "mici_nap", "exec"), ns)
+
+  # Widget order: callback first, then the widget writes the param.
+  ns["_chain"](None)(False)
+  live.values["NAPRadarEnabled"] = False
+  assert not dev.hw.exists()  # nothing saved before the write
+  assert len(ticks) == 1
+  for fn in list(ticks):  # next UI frame
+    fn()
+  assert ticks == []
+  assert read(dev.hw)["params"]["NAPRadarEnabled"] is False
+
+
+def test_hooks_present_in_manager_and_ui():
+  mgr = (REPO_ROOT / "system" / "manager" / "manager.py").read_text()
+  assert mgr.index("restore_settings_backup(params)") < mgr.index("# set unset params to their default value")
+  assert mgr.index("save_settings_backup(params)") > mgr.index("# set unset params to their default value")
+  tici = (REPO_ROOT / "selfdrive" / "ui" / "layouts" / "settings" / "nap.py").read_text()
+  assert "reset_feature_settings_to_defaults(self._params, DEFAULTS)" in tici
+
+# --- pass 2 additions -------------------------------------------------------------
+
+def test_non_regular_file_does_not_hang_or_crash(dev):
+  os.mkfifo(dev.hw)
+  dev.fork_file("nap").mkdir(parents=True)  # a directory where the file should be
+  dev.wipe_params()
+  assert bk.restore_settings_backup(dev.params) == 0
+  assert bk.save_settings_backup(FakeParams(LIVE)) in (True, False)
+
+
+def test_downstream_json_and_string_feature_keys_round_trip(dev):
+  dev.use("forkx", FORK_X_HW, ("FXFeature", "FXLabel", "FXMap"))
+  vals = {"FXFeature": False, "FXLabel": "", "FXMap": {"a": [1, 2]}, "NAPExtraHW": 0, "NAPRadarVIN": ""}
+  bk.save_settings_backup(FakeParams(vals))
+  assert read(dev.fork_file("forkx"))["params"] == {"FXFeature": False, "FXLabel": "", "FXMap": {"a": [1, 2]}}
+  dev.wipe_params()
+  bk.restore_settings_backup(dev.params)
+  for k, v in vals.items():
+    assert dev.params.values[k] == v and type(dev.params.values[k]) is type(v), k
+
+
+def test_migration_from_previous_single_file_commit_format(dev):
+  # Format written by commit 4385d45a8b: hardware + features in the fork file.
+  write_doc(dev.fork_file("nap"), LIVE, fork_id="nap")
+  dev.wipe_params()
+  dev.boot()
+  assert dev.params.values == LIVE
+  assert read(dev.hw)["params"] == {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}

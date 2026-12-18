@@ -3,48 +3,68 @@
 Why this exists
 ---------------
 All NAP-based forks keep their settings in the same live /data/params folder.
-Switching to a fork that does not know a key (or reinstalling) can wipe those
-values, so pedal calibration, radar setup and driving preferences get lost.
+Switching to a fork that does not know a key (or to stock openpilot), or
+reinstalling, can wipe those values, so pedal calibration, radar setup and
+driving preferences get lost.
 
-This module keeps a per-fork mirror of the settings on the user-data partition,
-which survives fork switches and reinstalls:
+This module keeps two backups on the user-data partition, which survives fork
+switches and reinstalls:
 
-    /data/media/0/<FORK_ID>/settings_backup.json
+  /data/media/0/car_hardware_backup.json      shared car hardware, one file for
+                                              ALL forks on the device
+  /data/media/0/<FORK_ID>/settings_backup.json  this fork's own feature settings
 
-Two kinds of keys are mirrored:
-
-  * SHARED_HARDWARE_NAP_KEYS - car hardware setup (pedal, radar, iBooster,
-    Pre-AP). These stay on the standard NAP* names in every NAP-based fork, so
-    any fork can restore them after another fork wiped /data/params.
-  * FORK_FEATURE_KEYS - this fork's own feature / driving / UI settings.
+The shared hardware file is always read-merge-written: keys this fork does not
+know (for example extra hardware keys added by a newer downstream fork) are kept
+untouched. Each file keeps a .bak copy of its last good version.
 
 Boot restore only fills keys that are missing from /data/params; it never
-overwrites a value that is already there. See README.md in this folder for the
-convention downstream forks follow.
+overwrites a value that is already there. Nothing in this module raises into
+its caller: failures are logged and reported through the return value.
+See README.md in this folder for the convention downstream forks follow.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
+import math
 import os
 import re
-import tempfile
+import threading
+import time
 from typing import Any
+
+try:
+  from openpilot.common.swaglog import cloudlog
+except Exception:  # logging must never stop settings backup from working
+  cloudlog = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Fork identity. A downstream fork changes ONLY this value (lowercase letters,
-# digits, '-' or '_'), which moves its backup to /data/media/0/<FORK_ID>/, and
-# adds its own namespaced feature keys to FORK_FEATURE_KEYS below.
+# digits, '-' or '_'), which moves its feature backup to
+# /data/media/0/<FORK_ID>/settings_backup.json, and lists its own namespaced
+# feature keys in FORK_FEATURE_KEYS below. The shared hardware file is the same
+# for every fork.
 # ---------------------------------------------------------------------------
 FORK_ID = "nap"
 
 BACKUP_VERSION = 1
 BACKUP_FILENAME = "settings_backup.json"
+HARDWARE_BACKUP_FILENAME = "car_hardware_backup.json"
+BAK_SUFFIX = ".bak"
+
+# Largest backup file read (a real backup is a few KB). Bigger files are ignored.
+MAX_BACKUP_BYTES = 1 << 20
+# How long to wait for another process that is saving the same file.
+LOCK_TIMEOUT_S = 2.0
 
 # Test / desktop overrides (never needed on the device).
 _DATA_ROOT_ENV = "NAP_FORK_DATA_ROOT"
-_BACKUP_PATH_ENV = "NAP_SETTINGS_BACKUP_PATH"
 
 _FORK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+# A downstream fork's extra hardware key: a NAP* name of reasonable length.
+_HW_KEY_RE = re.compile(r"^NAP[A-Za-z0-9_]{1,60}$")
 
 # Shared car-hardware keys. Every NAP-based fork keeps these on the standard
 # NAP* names so pedal / radar / iBooster / Pre-AP setup carries across forks.
@@ -76,6 +96,12 @@ FORK_FEATURE_KEYS: tuple[str, ...] = (
   "NAPFollowDistance",
 )
 
+# Extra shared hardware keys added by a downstream fork (for example EPAS, radar
+# VIN or HUD keys). Upstream NAP leaves this empty: it never restores or changes
+# such keys, but always keeps them in car_hardware_backup.json for the fork that
+# owns them. A downstream fork lists its extra hardware keys here to restore them.
+EXTRA_SHARED_HARDWARE_KEYS: tuple[str, ...] = ()
+
 # Runtime-only NAP keys that must never be backed up or restored
 # (NAPScriptRunning is CLEAR_ON_MANAGER_START and only set while a NAP script runs).
 TRANSIENT_NAP_KEYS: frozenset[str] = frozenset({
@@ -84,8 +110,7 @@ TRANSIENT_NAP_KEYS: frozenset[str] = frozenset({
 
 ALL_BACKED_UP_KEYS: tuple[str, ...] = SHARED_HARDWARE_NAP_KEYS + FORK_FEATURE_KEYS
 
-# Declared types, matching common/params_keys.h. Used to decode raw param files
-# and to write restored values back with the right type.
+# Declared types, matching common/params_keys.h.
 _BOOL_KEYS = frozenset({
   "NAPPedalEnabled", "NAPPedalCalibDone",
   "NAPRadarEnabled", "NAPRadarBehindNosecone",
@@ -101,15 +126,39 @@ _FLOAT_KEYS = frozenset({
   "NAPRadarOffset", "NAPBrakeFactor",
 })
 
+_TRUE_STRINGS = frozenset({"1", "true"})
+_FALSE_STRINGS = frozenset({"0", "false"})
 
-def _valid_fork_id(fork_id: str) -> str:
-  if not isinstance(fork_id, str) or not _FORK_ID_RE.match(fork_id):
-    raise ValueError(f"invalid FORK_ID {fork_id!r}: use lowercase letters, digits, '-' or '_'")
-  return fork_id
+# Guards saves from different threads of this process (UI callbacks, deferred ticks).
+_save_lock = threading.RLock()
+
+
+class _Invalid:
+  def __repr__(self) -> str:
+    return "INVALID"
+
+
+INVALID = _Invalid()
+
+
+def _warn(msg: str) -> None:
+  with contextlib.suppress(Exception):
+    cloudlog.warning(f"settings_backup: {msg}")
+
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+
+def _valid_fork_id(fork_id: Any) -> str | None:
+  if isinstance(fork_id, str) and _FORK_ID_RE.match(fork_id):
+    return fork_id
+  _warn(f"invalid FORK_ID {fork_id!r}; per-fork feature backup disabled")
+  return None
 
 
 def media_root() -> str:
-  """User-data partition root that holds the per-fork folders."""
+  """User-data partition root that holds the backups."""
   env = os.environ.get(_DATA_ROOT_ENV)
   if env:
     return env
@@ -120,197 +169,424 @@ def media_root() -> str:
 
 def fork_data_dir(fork_id: str | None = None) -> str:
   """Return this fork's persistent folder (/data/media/0/<FORK_ID> on device)."""
-  return os.path.join(media_root(), _valid_fork_id(fork_id or FORK_ID))
+  fid = fork_id or FORK_ID
+  if not (isinstance(fid, str) and _FORK_ID_RE.match(fid)):
+    raise ValueError(f"invalid FORK_ID {fid!r}")
+  return os.path.join(media_root(), fid)
 
 
 def backup_path(fork_id: str | None = None) -> str:
-  """Return the path of this fork's settings backup JSON."""
-  env = os.environ.get(_BACKUP_PATH_ENV)
-  if env and fork_id is None:
-    return env
+  """Return the path of this fork's feature settings backup JSON."""
   return os.path.join(fork_data_dir(fork_id), BACKUP_FILENAME)
 
 
-def _to_bool(value: Any) -> bool:
-  if isinstance(value, bool):
-    return value
-  if isinstance(value, (int, float)):
-    return value != 0
-  return str(value).strip().lower() not in ("", "0", "false")
+def hardware_backup_path() -> str:
+  """Return the path of the shared car-hardware backup JSON."""
+  return os.path.join(media_root(), HARDWARE_BACKUP_FILENAME)
 
 
-def _coerce(key: str, value: Any) -> Any:
+# ---------------------------------------------------------------------------
+# Value validation
+# ---------------------------------------------------------------------------
+
+def _key_type(key: str) -> str | None:
   if key in _BOOL_KEYS:
-    if isinstance(value, bytes):
-      value = value.decode("utf-8", errors="replace")
-    return _to_bool(value)
-  if isinstance(value, bytes):
-    value = value.decode("utf-8", errors="replace")
+    return "bool"
   if key in _INT_KEYS:
-    return int(float(value))
+    return "int"
   if key in _FLOAT_KEYS:
-    return float(value)
-  return str(value)
+    return "float"
+  return None
 
 
-def _read_param(params, key: str) -> Any:
-  """Return the stored value of key, or None when it is not set."""
+def _hardware_keys() -> tuple[str, ...]:
+  extra = tuple(k for k in EXTRA_SHARED_HARDWARE_KEYS
+                if isinstance(k, str) and _HW_KEY_RE.match(k) and k not in SHARED_HARDWARE_NAP_KEYS
+                and k not in FORK_FEATURE_KEYS and k not in TRANSIENT_NAP_KEYS)
+  return SHARED_HARDWARE_NAP_KEYS + extra
+
+
+def _normalize(key: str, value: Any) -> Any:
+  """Return value converted to key's declared type, or INVALID.
+
+  Accepts the JSON types a backup may hold and the string forms raw param files
+  use. Rejects None, NaN/Infinity, unparsable strings and (for known keys)
+  containers, so a bad value is skipped instead of being turned into something
+  else. Downstream fork keys keep their JSON type, including JSON objects/lists.
+  """
+  if value is None:
+    return INVALID
+  if _key_type(key) is not None and isinstance(value, (dict, list, tuple, set)):
+    return INVALID
+  if isinstance(value, bytes):
+    try:
+      value = value.decode("utf-8")
+    except UnicodeDecodeError:
+      return INVALID
+  kind = _key_type(key)
+  if kind is None:
+    # Downstream fork key: keep its JSON type as-is.
+    if isinstance(value, bool):
+      return value
+    if isinstance(value, int):
+      return value
+    if isinstance(value, float):
+      return value if math.isfinite(value) else INVALID
+    if isinstance(value, str):
+      return value
+    if isinstance(value, (dict, list)):
+      return value  # JSON-typed param
+    return INVALID
+  try:
+    if kind == "bool":
+      if isinstance(value, bool):
+        return value
+      if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+      if isinstance(value, str):
+        s = value.strip().lower()
+        if s in _TRUE_STRINGS:
+          return True
+        if s in _FALSE_STRINGS:
+          return False
+      return INVALID
+    if kind == "int":
+      if isinstance(value, bool):
+        return INVALID
+      if isinstance(value, int):
+        return value if -(2 ** 31) <= value < 2 ** 31 else INVALID
+      if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+          return INVALID
+        n = int(value)
+      elif isinstance(value, str):
+        s = value.strip()
+        try:
+          n = int(s)
+        except ValueError:
+          f = float(s)
+          if not math.isfinite(f) or not f.is_integer():
+            return INVALID
+          n = int(f)
+      else:
+        return INVALID
+      return n if -(2 ** 31) <= n < 2 ** 31 else INVALID
+    if kind == "float":
+      if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return INVALID
+      f = float(value.strip()) if isinstance(value, str) else float(value)
+      return f if math.isfinite(f) else INVALID
+  except (TypeError, ValueError, OverflowError):
+    return INVALID
+  return INVALID
+
+
+def _read_live(params, key: str) -> Any:
+  """Return the live value of key, None if unset, or INVALID if unreadable/bad."""
   try:
     val = params.get(key)
   except Exception:
-    return None
+    return INVALID
   if val is None:
     return None
-  try:
-    return _coerce(key, val)
-  except (TypeError, ValueError):
-    return None
+  return _normalize(key, val)
 
 
 def _write_param(params, key: str, value: Any) -> None:
-  val = _coerce(key, value)
-  if key in _BOOL_KEYS:
-    params.put_bool(key, val)
+  if _key_type(key) == "bool" or isinstance(value, bool):
+    params.put_bool(key, value)
   else:
-    params.put(key, val)
+    params.put(key, value)
 
 
-def _is_set(params, key: str) -> bool:
+# ---------------------------------------------------------------------------
+# File IO
+# ---------------------------------------------------------------------------
+
+def _read_doc(path: str) -> dict[str, Any] | None:
+  """Read a backup document. Returns None if missing, unreadable or invalid."""
   try:
-    return params.get(key) is not None
-  except Exception:
-    # Unreadable / unknown key: treat as present so restore never overwrites it.
-    return True
-
-
-def _read_backup_file(path: str) -> dict[str, Any] | None:
-  try:
-    with open(path, encoding="utf-8") as f:
-      data = json.load(f)
-  except (OSError, ValueError):
+    if not os.path.isfile(path):
+      if os.path.lexists(path):
+        _warn(f"ignoring backup {path}: not a regular file")
+      return None
+    with open(path, "rb") as f:
+      raw = f.read(MAX_BACKUP_BYTES + 1)
+    if len(raw) > MAX_BACKUP_BYTES:
+      _warn(f"ignoring oversized backup {path}")
+      return None
+    data = json.loads(raw.decode("utf-8"))
+  except FileNotFoundError:
+    return None
+  except (OSError, ValueError, RecursionError, MemoryError) as e:
+    _warn(f"ignoring unreadable backup {path}: {type(e).__name__}")
     return None
   if not isinstance(data, dict) or not isinstance(data.get("params"), dict):
+    _warn(f"ignoring malformed backup {path}")
     return None
   return data
 
 
-def _atomic_write_json(path: str, payload: dict[str, Any]) -> bool:
-  parent = os.path.dirname(path) or "."
+def _fsync_dir(path: str) -> None:
   try:
-    os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+      os.fsync(fd)
+    finally:
+      os.close(fd)
   except OSError:
-    return False
-  tmp_path = None
+    pass
+
+
+def _write_file_atomic(path: str, data: bytes) -> None:
+  """Write data to a unique temp file, fsync it, rename over path, fsync dir."""
+  parent = os.path.dirname(path) or "."
+  tmp = os.path.join(parent, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.{time.monotonic_ns()}.tmp")
   try:
-    fd, tmp_path = tempfile.mkstemp(prefix=".settings_backup_", suffix=".tmp", dir=parent)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-      json.dump(payload, f, indent=2, sort_keys=True)
-      f.write("\n")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, "wb") as f:
+      f.write(data)
       f.flush()
       os.fsync(f.fileno())
-    os.replace(tmp_path, path)
+    os.replace(tmp, path)
+  except BaseException:
+    with contextlib.suppress(OSError):
+      os.unlink(tmp)
+    raise
+  _fsync_dir(parent)
+
+
+def _encode(doc: dict[str, Any]) -> bytes | None:
+  try:
+    return (json.dumps(doc, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
+  except (TypeError, ValueError):
+    # An unknown key holds something that strict JSON cannot store (e.g. NaN
+    # written by another tool). Keep it rather than dropping it.
     try:
-      dir_fd = os.open(parent, os.O_RDONLY)
+      return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    except (TypeError, ValueError) as e:
+      _warn(f"cannot encode backup: {type(e).__name__}")
+      return None
+
+
+@contextlib.contextmanager
+def _file_lock(path: str):
+  """Best-effort cross-process lock for read-merge-write of one backup file."""
+  lock_fd = None
+  try:
+    import fcntl
+    lock_fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    while True:
       try:
-        os.fsync(dir_fd)
-      finally:
-        os.close(dir_fd)
-    except OSError:
-      pass
-    return True
-  except OSError:
-    if tmp_path:
-      try:
-        os.unlink(tmp_path)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
       except OSError:
-        pass
+        if time.monotonic() >= deadline:
+          _warn(f"lock timeout for {path}; continuing without lock")
+          break
+        time.sleep(0.02)
+  except Exception:
+    if lock_fd is not None:
+      with contextlib.suppress(OSError):
+        os.close(lock_fd)
+    lock_fd = None
+  try:
+    yield
+  finally:
+    if lock_fd is not None:
+      with contextlib.suppress(OSError):
+        os.close(lock_fd)  # releases the flock
+
+
+def _write_doc(path: str, doc: dict[str, Any], previous_raw: bytes | None) -> bool:
+  """Atomically write doc; keep the previous good content as path + .bak."""
+  data = _encode(doc)
+  if data is None:
+    return False
+  try:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if previous_raw is not None:
+      try:
+        _write_file_atomic(path + BAK_SUFFIX, previous_raw)
+      except OSError as e:
+        _warn(f"could not update {path}{BAK_SUFFIX}: {type(e).__name__}: {e}")
+    _write_file_atomic(path, data)
+    return True
+  except OSError as e:
+    _warn(f"could not write {path}: {type(e).__name__}: {e}")
     return False
 
 
-def restore_settings_backup(params, path: str | None = None) -> int:
-  """Restore missing shared-hardware and fork-feature keys from this fork's backup.
+def _read_raw_if_valid(path: str) -> bytes | None:
+  if _read_doc(path) is None:
+    return None
+  try:
+    with open(path, "rb") as f:
+      return f.read(MAX_BACKUP_BYTES + 1)
+  except OSError:
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Save
+# ---------------------------------------------------------------------------
+
+def _snapshot(params, keys) -> dict[str, Any]:
+  """Live values of keys that are set and valid."""
+  snap: dict[str, Any] = {}
+  for key in keys:
+    val = _read_live(params, key)
+    if val is not None and val is not INVALID:
+      snap[key] = val
+  return snap
+
+
+def _merge_write(path: str, live: dict[str, Any], owned: set[str], meta: dict[str, Any]) -> bool:
+  """Read-merge-write: update owned keys that are set live, keep every other key."""
+  with _file_lock(path):
+    existing = _read_doc(path)
+    previous_raw = _read_raw_if_valid(path) if existing is not None else None
+    base = existing
+    if base is None:
+      # Primary missing or corrupt: carry forward whatever the .bak still holds,
+      # so unknown keys written by another fork are not lost.
+      base = _read_doc(path + BAK_SUFFIX)
+    doc: dict[str, Any] = dict(base) if base is not None else {}
+    merged: dict[str, Any] = dict(doc.get("params") or {}) if isinstance(doc.get("params"), dict) else {}
+    for key in owned:
+      if key in live:
+        merged[key] = live[key]
+    doc.update(meta)
+    doc["params"] = merged
+    if existing is not None and existing == doc:
+      return False
+    return _write_doc(path, doc, previous_raw)
+
+
+def save_settings_backup(params, *, hardware: bool = True) -> bool:
+  """Mirror live settings to the shared hardware file and this fork's feature file.
+
+  Shared hardware keys go to /data/media/0/car_hardware_backup.json by
+  read-merge-write, so keys written by other forks are preserved. Feature keys
+  go to /data/media/0/<FORK_ID>/settings_backup.json, also merged so keys from a
+  newer version of the same fork survive. A key that is unset live never
+  removes its backed-up value. Pass hardware=False to leave the shared hardware
+  file untouched (used by Reset to Defaults).
+
+  Never raises. Returns True if either file was written.
+  """
+  if params is None:
+    return False
+  wrote = False
+  try:
+    with _save_lock:
+      if hardware:
+        hw_keys = _hardware_keys()
+        live = _snapshot(params, hw_keys)
+        wrote |= _merge_write(hardware_backup_path(), live, set(hw_keys), {"version": BACKUP_VERSION})
+      if _valid_fork_id(FORK_ID) is not None:
+        live = _snapshot(params, FORK_FEATURE_KEYS)
+        wrote |= _merge_write(backup_path(), live, set(FORK_FEATURE_KEYS),
+                              {"version": BACKUP_VERSION, "fork_id": FORK_ID})
+  except Exception as e:
+    _warn(f"save failed: {type(e).__name__}: {e}")
+  return wrote
+
+
+# ---------------------------------------------------------------------------
+# Restore
+# ---------------------------------------------------------------------------
+
+def _lookup(docs: list[dict[str, Any] | None], key: str) -> Any:
+  """First valid value for key across docs in priority order, else None."""
+  for doc in docs:
+    if doc is None:
+      continue
+    saved = doc["params"]
+    if key not in saved:
+      continue
+    val = _normalize(key, saved[key])
+    if val is not INVALID:
+      return val
+  return None
+
+
+def restore_settings_backup(params) -> int:
+  """Restore missing shared-hardware and feature keys from the backups.
 
   Call at boot AFTER params.clear_all(CLEAR_ON_MANAGER_START) and BEFORE unset
-  params are filled with their defaults. Only keys that are currently missing
-  from /data/params are written, so live values are never clobbered. Keys not in
-  SHARED_HARDWARE_NAP_KEYS / FORK_FEATURE_KEYS are ignored even if present in
-  the file.
+  params are filled with their defaults.
 
-  Returns the number of keys restored.
+  Hardware keys: /data/media/0/car_hardware_backup.json, then its .bak, then
+  legacy hardware keys in this fork's settings_backup.json, then its .bak.
+  Feature keys: this fork's settings_backup.json, then its .bak.
+  Each key is resolved on its own, so one bad value never blocks the others.
+  Keys already present in /data/params are never overwritten.
+
+  Never raises. Returns the number of keys restored.
   """
   if params is None:
     return 0
-  data = _read_backup_file(path or backup_path())
-  if data is None:
-    return 0
-
-  allowed = set(ALL_BACKED_UP_KEYS)
   restored = 0
-  for key, value in data["params"].items():
-    if key not in allowed or value is None:
-      continue
-    if _is_set(params, key):
-      continue
-    try:
-      _write_param(params, key, value)
-      restored += 1
-    except Exception:
-      pass
+  try:
+    fork_ok = _valid_fork_id(FORK_ID) is not None
+    fork_docs = [_read_doc(backup_path()), _read_doc(backup_path() + BAK_SUFFIX)] if fork_ok else []
+    hw_path = hardware_backup_path()
+    hw_docs = [_read_doc(hw_path), _read_doc(hw_path + BAK_SUFFIX)] + fork_docs
+
+    plan = [(k, hw_docs) for k in _hardware_keys()] + [(k, fork_docs) for k in FORK_FEATURE_KEYS]
+    for key, docs in plan:
+      try:
+        if params.get(key) is not None:
+          continue  # live value wins
+      except Exception:
+        continue  # unknown/unreadable key: never overwrite
+      val = _lookup(docs, key)
+      if val is None:
+        continue
+      try:
+        _write_param(params, key, val)
+        restored += 1
+      except Exception as e:
+        _warn(f"could not restore {key}: {type(e).__name__}")
+  except Exception as e:
+    _warn(f"restore failed: {type(e).__name__}: {e}")
   return restored
 
 
-def save_settings_backup(params, path: str | None = None, *, force: bool = False) -> bool:
-  """Mirror current shared-hardware and fork-feature settings to this fork's backup.
+# ---------------------------------------------------------------------------
+# Reset to Defaults
+# ---------------------------------------------------------------------------
 
-  Writes only inside this fork's folder (/data/media/0/<FORK_ID>/), atomically
-  (temp file + fsync + rename), and skips the write when nothing changed unless
-  force=True, to keep flash wear low.
-
-  Returns True if the file was written, False if unchanged or on error.
-  """
-  if params is None:
-    return False
-  target = path or backup_path()
-  snapshot: dict[str, Any] = {}
-  for key in ALL_BACKED_UP_KEYS:
-    val = _read_param(params, key)
-    if val is not None:
-      snapshot[key] = val
-
-  if not force:
-    existing = _read_backup_file(target)
-    if existing is not None and existing.get("params") == snapshot and existing.get("fork_id") == FORK_ID:
-      return False
-
-  payload = {
-    "version": BACKUP_VERSION,
-    "fork_id": FORK_ID,
-    "params": snapshot,
-  }
-  return _atomic_write_json(target, payload)
-
-
-def reset_feature_settings_to_defaults(params, defaults: dict[str, Any], path: str | None = None) -> list[str]:
+def reset_feature_settings_to_defaults(params, defaults: dict[str, Any]) -> list[str]:
   """Reset-to-Defaults: reset FORK_FEATURE_KEYS, keep SHARED_HARDWARE_NAP_KEYS.
 
   Car hardware setup (pedal calibration, pedal bus, radar, iBooster, Pre-AP) is
-  left untouched so a reset does not force the owner to recalibrate. The backup
-  is then rewritten so the reset values stick across the next boot.
+  left untouched so a reset does not force the owner to recalibrate, and
+  car_hardware_backup.json is not touched. The per-fork feature backup is
+  rewritten so the reset values stick across the next boot.
 
-  Returns the list of keys that were reset.
+  Never raises. Returns the list of keys that were reset.
   """
-  if params is None:
-    return []
-  shared = set(SHARED_HARDWARE_NAP_KEYS)
-  feature = set(FORK_FEATURE_KEYS)
   reset: list[str] = []
-  for key, default in defaults.items():
-    if key in shared or key not in feature:
-      continue
-    try:
-      _write_param(params, key, default)
-      reset.append(key)
-    except Exception:
-      pass
-  save_settings_backup(params, path=path, force=True)
+  if params is None or not isinstance(defaults, dict):
+    return reset
+  try:
+    shared = set(_hardware_keys())
+    feature = set(FORK_FEATURE_KEYS)
+    for key, default in defaults.items():
+      if key in shared or key not in feature:
+        continue
+      val = _normalize(key, default)
+      if val is INVALID:
+        continue
+      try:
+        _write_param(params, key, val)
+        reset.append(key)
+      except Exception as e:
+        _warn(f"could not reset {key}: {type(e).__name__}")
+    save_settings_backup(params, hardware=False)
+  except Exception as e:
+    _warn(f"reset failed: {type(e).__name__}: {e}")
   return reset

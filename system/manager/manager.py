@@ -39,10 +39,11 @@ def manager_init() -> None:
   if params.get_bool("RecordFrontLock"):
     params.put_bool("RecordFront", True)
 
-  # Fork-safe settings: restore missing shared car-hardware (pedal, radar,
-  # iBooster, Pre-AP) and NAP feature keys from /data/media/0/<FORK_ID>/ if a
-  # fork switch or reinstall cleared /data/params. Must run before defaults are
-  # filled in, and never overwrites values still present in /data/params.
+  # Fork-safe settings: restore missing shared car-hardware keys (pedal, radar,
+  # iBooster, Pre-AP) from /data/media/0/car_hardware_backup.json and missing
+  # NAP feature keys from /data/media/0/<FORK_ID>/settings_backup.json, e.g.
+  # after a fork switch or reinstall cleared /data/params. Must run before
+  # defaults are filled in, and never overwrites values still in /data/params.
   restore_settings_backup(params)
 
   # set unset params to their default value
@@ -51,8 +52,9 @@ def manager_init() -> None:
     if default_value is not None and params.get(k) is None:
       params.put(k, default_value)
 
-  # Mirror current settings to /data/media/0/<FORK_ID>/settings_backup.json
-  # (creates the backup on first boot; skips the write when unchanged).
+  # Mirror current settings to /data/media/0/car_hardware_backup.json and
+  # /data/media/0/<FORK_ID>/settings_backup.json (creates them on first boot;
+  # skips files that are unchanged). Live values win and update the backups.
   save_settings_backup(params)
 
   # Create folders needed for msgq
