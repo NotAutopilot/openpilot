@@ -1,16 +1,17 @@
-"""Non-actuating NAP walkthrough and comma 3X layouts."""
+"""Shared walkthrough, comma 3X pages and desktop simulation inputs."""
 from functools import partial
 
 import raylib_nb as rl
 from openpilot.selfdrive.ui.ui_state import UIStatus
 from openpilot.system.ui.widgets import Widget
-from openpilot.tools.sim.nap_onboarding.screen import (
+from openpilot.selfdrive.ui.nap_onboarding.screen import (
   AMBER, ASSETS, BLUE, BOLD, CENTER, GREEN, MUTED, PAD, WHITE, WIDTH, Gear, HoldButton, Notice, Rect, RoadView, Screen,
 )
 
 
 class Wizard(Widget):
   screen_type = Screen
+  live = False
 
   def __init__(self):
     super().__init__()
@@ -283,8 +284,11 @@ class Wizard(Widget):
                   PAD, 258, WIDTH, 45, WHITE)
       s.paragraph("Factory cruise holds a fixed speed. It won't slow down for traffic. Check your set speed on the Tesla instrument cluster.",
                   PAD, 440, WIDTH, 43)
-      s.toggle('sunnypilot cruise button management', self.icbm, self.set_icbm, 650,
-               "Simulator preference only. This Pre-AP build doesn't support automatic button presses.")
+      if self.live:
+        s.label('Use the stalk to adjust speed. Button management is not available on this car.', PAD, 650, WIDTH, 40, AMBER)
+      else:
+        s.toggle('sunnypilot cruise button management', self.icbm, self.set_icbm, 650,
+                 "Simulator preference only. This Pre-AP build doesn't support automatic button presses.")
       s.footer(self.back, lambda: self.open(destination), 'Check radar' if self.radar else 'Practice the controls')
 
   def set_icbm(self, checked):
@@ -452,10 +456,14 @@ class Wizard(Widget):
     for i, label in enumerate(['I am responsible for steering and braking at all times.', 'I understand the restrictions and risk of serious injury or death.',
                                'I agree to the full safety notice dated June 12, 2026.']):
       s.toggle(label, False, partial(checks.__setitem__, i), 420 + i*121)
-    s.label('Simulation only. No agreement is recorded and NAP stays off.', PAD, 791, WIDTH, 40, AMBER)
-    s.button('Decline', lambda: self.open(self.declined), PAD, 890, 412)
+    message = 'Review your setup before enabling NAP.' if self.live else 'Simulation only. No agreement is recorded and NAP stays off.'
+    s.label(message, PAD, 791, WIDTH, 40, AMBER)
+    s.button('Decline', self.decline, PAD, 890, 412)
     s.button('Back to notice', self.back, 558, 890, 544)
-    s.button('Accept in simulator', self.finish, 1282, 890, 770, primary=True, enabled=lambda: all(checks))
+    s.button('Review setup' if self.live else 'Accept in simulator', self.finish, 1282, 890, 770, primary=True, enabled=lambda: all(checks))
+
+  def decline(self):
+    self.open(self.declined)
 
   def declined(self, s):
     s.heading('End of simulation', 'NAP stays off')

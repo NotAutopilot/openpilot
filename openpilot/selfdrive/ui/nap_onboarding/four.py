@@ -1,11 +1,11 @@
-"""Touch-first comma four pages for the desktop training simulator."""
+"""Comma four onboarding pages."""
 from functools import partial
 
 from openpilot.selfdrive.ui.ui_state import UIStatus
 from openpilot.system.ui.lib.application import FontWeight
-from openpilot.tools.sim.nap_onboarding.four_screen import FourScreen, HoldPill
-from openpilot.tools.sim.nap_onboarding.screen import AMBER, ASSETS, BOLD, MUTED, WHITE, Notice, Rect
-from openpilot.tools.sim.nap_onboarding.wizard import Wizard
+from openpilot.selfdrive.ui.nap_onboarding.four_screen import FourScreen, HoldPill
+from openpilot.selfdrive.ui.nap_onboarding.screen import AMBER, ASSETS, BOLD, MUTED, WHITE, Notice, Rect
+from openpilot.selfdrive.ui.nap_onboarding.wizard import Wizard
 
 
 class FourWizard(Wizard):
@@ -156,8 +156,11 @@ class FourWizard(Wizard):
     else:
       s.header('Factory cruise', 'Arm cruise with the end button')
       s.body('Orange means ready. One pull can engage cruise. It will not slow for traffic.')
-      s.hint('Button management is simulated only on this build.', AMBER)
-      s.key(lambda: 'Button management: ' + ('on' if self.icbm else 'off'), lambda: self.set_icbm(not self.icbm), 119, 258, size=17)
+      if self.live:
+        s.hint('Use the stalk to adjust speed.', AMBER)
+      else:
+        s.hint('Button management is simulated only on this build.', AMBER)
+        s.key(lambda: 'Button management: ' + ('on' if self.icbm else 'off'), lambda: self.set_icbm(not self.icbm), 119, 258, size=17)
     s.nav(self.back, lambda: self.open(destination), 'Radar' if self.radar else 'Practice')
 
   def radar_setup(self, s):
@@ -294,16 +297,16 @@ class FourWizard(Wizard):
     s.key('Review', lambda: self.open(self.consent), 382, 144, lambda: doc.finished, primary=True)
 
   def consent(self, s):
-    s.header('Research only    /    NAP stays off')
+    s.header('Research only' if self.live else 'Research only    /    NAP stays off')
     checks = [False] * 3
     labels = ['I am responsible for steering and braking.', 'No public roads. I accept the risk of injury or death.',
               'I agree to the full notice dated June 12, 2026.']
     for i, label in enumerate(labels):
       s.key(lambda i=i, text=label: ('✓  ' if checks[i] else '○  ') + text, lambda i=i: checks.__setitem__(i, not checks[i]),
             10, 516, size=17, y=30 + i*46, height=43)
-    s.key('Decline', lambda: self.open(self.declined), 10, 115, size=18)
+    s.key('Decline', self.decline, 10, 115, size=18)
     s.key('Back to notice', self.back, 133, 173, size=18)
-    s.key('Accept in simulator', self.finish, 314, 212, lambda: all(checks), primary=True, size=18)
+    s.key('Review setup' if self.live else 'Accept in simulator', self.finish, 314, 212, lambda: all(checks), primary=True, size=18)
 
   def declined(self, s):
     s.header('End of simulation', 'NAP stays off')

@@ -25,7 +25,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
-from openpilot.selfdrive.car.preap_enable import controls_passive
+from openpilot.selfdrive.car.preap_enable import controls_passive, training_enabled
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
@@ -152,7 +152,7 @@ class Car:
 
     tesla_preap = any(cfg.safetyModel == car.CarParams.SafetyModel.teslaPreap for cfg in self.CP.safetyConfigs)
     self._other_safety_configs = None
-    self._nap_enabled = self.params.get_bool("NAPEnabled")
+    self._nap_enabled = training_enabled(self.params)
     self._nap_enabled_live = self._nap_enabled
     self._apply_controls_flag(self._nap_enabled)
 
@@ -219,7 +219,7 @@ class Car:
       self.radar_donor_vin = RadarDonorVinCommissioner(store_donor_vin)
 
   def _apply_controls_flag(self, nap_enabled: bool) -> None:
-    """NAPEnabled is the controls-allowed flag. Pre-AP can flip it without a reboot."""
+    """Apply changes in Pre-AP training consent without a reboot."""
     openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
     passive = controls_passive(
       self.CP.carFingerprint, nap_enabled, openpilot_enabled, self.CI.CC is not None, self.CP.dashcamOnly,
@@ -426,7 +426,7 @@ class Car:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
-      self._nap_enabled_live = self.params.get_bool("NAPEnabled")
+      self._nap_enabled_live = training_enabled(self.params)
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()

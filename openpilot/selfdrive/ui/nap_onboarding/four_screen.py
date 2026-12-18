@@ -11,7 +11,7 @@ from openpilot.selfdrive.ui.ui_state import UIStatus
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
-from openpilot.tools.sim.nap_onboarding.screen import ASSETS, BOLD, GEARS, GREEN, MUTED, WHITE, HoldGesture, PullGesture, Rect, Screen
+from openpilot.selfdrive.ui.nap_onboarding.screen import AMBER, ASSETS, BOLD, GEARS, GREEN, MUTED, WHITE, HoldGesture, PullGesture, Rect, Screen
 
 
 class MiciPill(BigPillButton):
@@ -119,6 +119,17 @@ class FourScreen(Screen):
   focus_roundness = 1.0
   focus_gap = 2
   focus_width = 2
+
+  def exit_button(self, cancel):
+    self.key('Exit setup', cancel, 408, 118, size=16, y=1, height=28)
+
+  def prompt(self, section, title, body, hint, back, action=None, label='', enabled=True, left='Back', back_enabled=True):
+    self.header(section, title)
+    self.body(body)
+    self.hint(hint, AMBER)
+    self.key(left, back, 10, 184, back_enabled, size=19)
+    if action is not None:
+      self.key(label, action, 204, 322, enabled, primary=True, size=19)
 
   def shifter(self, shift):
     self.label('SIM', 325, 5, 32, 14, MUTED, BOLD)

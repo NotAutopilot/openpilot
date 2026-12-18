@@ -6,7 +6,7 @@ from opendbc.car.tesla.preap.sp.platform import PREAP_FLAG_COOPERATIVE_STEERING
 from openpilot.cereal import custom, log, messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT, accept_training
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 
 SafetyModel = car.CarParams.SafetyModel
@@ -33,7 +33,8 @@ def start_selfdrived(monkeypatch):
     params.put_bool("Mads", True, block=True)
 
     def start(*, passive, sample_sockets=False):
-      params.put_bool("NAPEnabled", not passive, block=True)
+      if not passive:
+        accept_training(params)
       _publish(params, passive=passive)
       sd = SelfdriveD(CP_SP=custom.CarParamsSP.new_message())
       sd.initialized = True
@@ -204,7 +205,7 @@ def test_preap_stalk_selects_personality_only_on_movement(start_selfdrived, monk
 
 def test_preap_waits_for_card_before_leaving_dashcam(start_selfdrived):
   sd = start_selfdrived(passive=True)
-  sd.params.put_bool("NAPEnabled", True, block=True)
+  accept_training(sd.params)
   sd._sync_preap_controls_flag()
   sd.step()
   assert sd.CP.passive and sd.events.has(EventName.dashcamMode)
@@ -223,7 +224,7 @@ def test_preap_waits_for_card_before_leaving_dashcam(start_selfdrived):
 @pytest.mark.parametrize("invalid", [{"fingerprint": "other"}, {"dashcam_only": True}, {"model": SafetyModel.noOutput}])
 def test_preap_rejects_incompatible_active_params(start_selfdrived, invalid):
   sd = start_selfdrived(passive=True)
-  sd.params.put_bool("NAPEnabled", True, block=True)
+  accept_training(sd.params)
   _publish(sd.params, passive=False, **invalid)
   sd._sync_preap_controls_flag()
   sd.step()
@@ -239,7 +240,10 @@ def test_preap_passive_discards_pending_cooperative_pull(start_selfdrived):
   sd.sm.alive["pandaStates"] = sd.sm.freq_ok["pandaStates"] = sd.sm.valid["pandaStates"] = sd.sm.updated["pandaStates"] = True
 
   def switch_mode(passive):
-    sd.params.put_bool("NAPEnabled", not passive, block=True)
+    if passive:
+      sd.params.put_bool("NAPEnabled", False, block=True)
+    else:
+      accept_training(sd.params)
     _publish(sd.params, passive=passive, safety_param=safety_param)
     sd._sync_preap_controls_flag()
 
@@ -268,12 +272,13 @@ def test_preap_passive_discards_pending_cooperative_pull(start_selfdrived):
 
 def test_preap_requires_training_and_openpilot_toggle(start_selfdrived):
   sd = start_selfdrived(passive=True)
+  sd.params.put_bool("NAPEnabled", True, block=True)  # No matching training revision.
   _publish(sd.params, passive=False)
   sd._sync_preap_controls_flag()
   sd.step()
   assert sd.CP.passive
   sd.params.put_bool("OpenpilotEnabledToggle", False, block=True)
-  sd.params.put_bool("NAPEnabled", True, block=True)
+  accept_training(sd.params)
   sd._sync_preap_controls_flag()
   sd.step()
   assert sd.CP.passive
@@ -300,7 +305,7 @@ def test_preap_passive_clears_engagement_and_discards_latched_pull(start_selfdri
   sd.CS_SP.preapLateralIntent = "mainCruiseRequest"
   sd.CS_SP.preapLongitudinalIntent = "enable"
   sd.step()
-  sd.params.put_bool("NAPEnabled", True, block=True)
+  accept_training(sd.params)
   _publish(sd.params, passive=False)
   sd._sync_preap_controls_flag()
   sd.step()

@@ -224,6 +224,17 @@ class Screen(Widget):
     self.await_press = False
     self.suspended = False
 
+  def exit_button(self, cancel):
+    self.button('Exit setup', cancel, 1732, 28, 320, 84, size=36)
+
+  def prompt(self, section, title, body, hint, back, action=None, label='', enabled=True, left='Back', back_enabled=True):
+    self.heading(section, title)
+    self.paragraph(body, PAD, 282, WIDTH, 48, WHITE)
+    self.label(hint, PAD, 637, WIDTH, 43, AMBER, BOLD)
+    self.button(left, back, PAD, 890, 585, enabled=back_enabled)
+    if action is not None:
+      self.button(label, action, 1232, 890, 820, primary=True, enabled=enabled)
+
   def shifter(self, shift):
     self.label('SIMULATOR', 1380, 49, 264, 31, MUTED, BOLD, TextAlignment.RIGHT)
     for i, (name, gear) in enumerate(GEARS):

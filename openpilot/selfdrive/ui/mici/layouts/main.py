@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
+from openpilot.selfdrive.ui.nap_onboarding.device import DeviceWizard
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import Scroller
@@ -101,8 +102,8 @@ class MiciMainLayout(Scroller):
       elif time.monotonic() - self._ignition_off_time > GREET_IGNITION_OFF_TIME:
         self._home_layout.play_wake_animation()
 
-    # Don't pop if onboarding
-    if gui_app.widget_in_stack(self._onboarding_window):
+    # Turning on the car for NAP setup must not dismiss training or its pedal tool.
+    if gui_app.widget_in_stack(self._onboarding_window) or isinstance(gui_app.get_active_widget(), DeviceWizard):
       return
 
     if ui_state.started != self._prev_onroad:
@@ -127,8 +128,8 @@ class MiciMainLayout(Scroller):
     self._prev_standstill = CS.standstill
 
   def _on_interactive_timeout(self):
-    # Don't pop if onboarding
-    if gui_app.widget_in_stack(self._onboarding_window):
+    # Turning on the car for NAP setup must not dismiss training or its pedal tool.
+    if gui_app.widget_in_stack(self._onboarding_window) or isinstance(gui_app.get_active_widget(), DeviceWizard):
       return
 
     if ui_state.started:

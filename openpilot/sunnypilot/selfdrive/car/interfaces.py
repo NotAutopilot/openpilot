@@ -122,7 +122,6 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "TeslaPreapCooperativeSteering",
     "TeslaMadsScreenButton",
     "NAPForcePreAP",
-    "NAPEnabled",
   ])
 
   # toyota

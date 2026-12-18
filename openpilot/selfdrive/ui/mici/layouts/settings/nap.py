@@ -1,6 +1,8 @@
 """NAP settings panel for the comma 4 / mici UI tree."""
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
+from openpilot.selfdrive.car.preap_enable import training_enabled
+from openpilot.selfdrive.ui.nap_onboarding.device import can_open_training, open_training
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.big_multi_value_param import BigMultiValueParamToggle
@@ -234,31 +236,31 @@ class NAPLayoutMici(NavScroller):
     self._enable_nap = BigToggle(
       "enable nap",
       "training required",
-      initial_state=self._params.get_bool(NAPParamKeys.ENABLED),
+      initial_state=training_enabled(self._params),
       toggle_callback=self._on_enable_nap,
     )
-    self._enable_nap.set_enabled(ui_state.is_offroad)
+    self._enable_nap.set_enabled(can_open_training)
 
     # ── Longitudinal control ─────────────────────────
-    pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED)
-    pedal_enabled.set_enabled(ui_state.is_offroad)
+    self._pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED)
+    self._pedal_enabled.set_enabled(ui_state.is_offroad)
 
     # ── Pedal hardware ───────────────────────────────
     # default_value=2 matches NAPPedalCanBus declared default in params_keys.h
     # and the runtime fallback ("any nonzero is bus 2"). If the param is set
     # to an out-of-range value (1, etc.), the widget rewrites it to 2 rather
     # than render bus 0 while the runtime acts as bus 2.
-    pedal_can_bus = BigMultiValueParamToggle(
+    self._pedal_can_bus = BigMultiValueParamToggle(
       "pedal can bus",
       NAPParamKeys.PEDAL_CAN_BUS,
       values=PEDAL_CAN_BUS_VALUES,
       labels=["bus 0", "bus 2"],
       default_value=2,
     )
-    pedal_can_bus.set_enabled(ui_state.is_offroad)
+    self._pedal_can_bus.set_enabled(ui_state.is_offroad)
 
 
-    pedal_calib_status = BigButton(
+    self._pedal_calib_status = BigButton(
       "pedal calibration",
       "calibrated" if self._params.get_bool(NAPParamKeys.PEDAL_CALIB_DONE) else "not calibrated",
     )
@@ -313,9 +315,9 @@ class NAPLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       self._enable_nap,
-      pedal_enabled,
-      pedal_can_bus,
-      pedal_calib_status,
+      self._pedal_enabled,
+      self._pedal_can_bus,
+      self._pedal_calib_status,
       calibrate_pedal_btn,
       radar_settings_btn,
       ibooster_enabled,
@@ -328,22 +330,14 @@ class NAPLayoutMici(NavScroller):
 
   def _on_enable_nap(self, checked: bool) -> None:
     if not checked:
-      self._params.put_bool(NAPParamKeys.ENABLED, False)
+      self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
       return
     self._enable_nap.set_checked(False)
-    if not ui_state.is_offroad():
-      return
-    from openpilot.selfdrive.ui.mici.layouts.settings.nap_training import NapTrainingMici
-    gui_app.push_widget(NapTrainingMici(self._on_nap_training_accepted, self._on_nap_training_declined))
+    open_training(self._refresh_training)
 
-  def _on_nap_training_accepted(self) -> None:
-    self._params.put_bool(NAPParamKeys.ENABLED, True)
-    self._enable_nap.set_checked(True)
-    gui_app.pop_widgets_to(self, instant=True)
-
-  def _on_nap_training_declined(self) -> None:
-    self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
-    self._enable_nap.set_checked(False)
-    gui_app.pop_widgets_to(self, instant=True)
-    self._params.put_bool("DoReboot", True, block=True)
+  def _refresh_training(self):
+    self._enable_nap.set_checked(training_enabled(self._params))
+    self._pedal_enabled.refresh()
+    self._pedal_can_bus.set_value("bus 0" if self._params.get(NAPParamKeys.PEDAL_CAN_BUS) == 0 else "bus 2")
+    self._pedal_calib_status.set_value("calibrated" if self._params.get_bool(NAPParamKeys.PEDAL_CALIB_DONE) else "not calibrated")
 
