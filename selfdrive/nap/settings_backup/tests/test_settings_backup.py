@@ -494,19 +494,22 @@ def test_write_failures_are_graceful(dev, monkeypatch, errno_name):
   assert bk.restore_settings_backup(dev.params) >= 14
 
 
-def test_unreadable_file_permission_denied(dev, monkeypatch):
+def test_unreadable_file_permission_denied(dev):
   bk.save_settings_backup(FakeParams(LIVE))
-  real_open = open
-
-  def fail_open(path, *a, **k):
-    if str(path).endswith(".json") or str(path).endswith(".bak"):
-      raise PermissionError(13, "denied")
-    return real_open(path, *a, **k)
-
-  monkeypatch.setattr("builtins.open", fail_open)
+  bk.save_settings_backup(FakeParams(dict(LIVE, NAPFollowDistance=5, NAPPedalCanBus=2)))
+  files = [p for p in dev.root.rglob("*backup.json*") if p.is_file()]
+  assert files
+  for p in files:
+    os.chmod(p, 0)
+  try:
+    dev.wipe_params()
+    assert bk.restore_settings_backup(dev.params) == 0
+    assert bk.save_settings_backup(FakeParams(LIVE)) in (True, False)
+  finally:
+    for p in files:
+      os.chmod(p, 0o644)
   dev.wipe_params()
-  assert bk.restore_settings_backup(dev.params) == 0
-  assert bk.save_settings_backup(FakeParams(LIVE)) in (True, False)
+  assert bk.restore_settings_backup(dev.params) >= 14
 
 
 def test_params_errors_never_raise(dev):

@@ -31,6 +31,7 @@ import logging
 import math
 import os
 import re
+import stat
 import threading
 import time
 from typing import Any
@@ -343,11 +344,14 @@ def _write_param(params, key: str, value: Any) -> None:
 def _read_doc(path: str) -> dict[str, Any] | None:
   """Read a backup document. Returns None if missing, unreadable or invalid."""
   try:
-    if not os.path.isfile(path):
-      if os.path.lexists(path):
-        _warn(f"ignoring backup {path}: not a regular file")
+    if not os.path.lexists(path):
       return None
-    with open(path, "rb") as f:
+    # Never follow symlinks: a backup path must be a regular file itself.
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+      _warn(f"ignoring backup {path}: not a regular file")
+      return None
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
       raw = f.read(MAX_BACKUP_BYTES + 1)
     if len(raw) > MAX_BACKUP_BYTES:
       _warn(f"ignoring oversized backup {path}")
@@ -380,7 +384,7 @@ def _write_file_atomic(path: str, data: bytes) -> None:
   parent = os.path.dirname(path) or "."
   tmp = os.path.join(parent, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.{time.monotonic_ns()}.tmp")
   try:
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     with os.fdopen(fd, "wb") as f:
       f.write(data)
       f.flush()
@@ -412,7 +416,7 @@ def _file_lock(path: str):
   lock_fd = None
   try:
     import fcntl
-    lock_fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    lock_fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
     deadline = time.monotonic() + LOCK_TIMEOUT_S
     while True:
       try:
