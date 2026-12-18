@@ -386,7 +386,7 @@ struct CarParamsSP @0x80ae746ee2596b11 {
   madsUnifiedEngagementMode @11 :Bool;
   madsSteeringMode @12 :MadsSteeringMode;
   madsCapabilityContractVersion @13 :UInt8;
-  madsHandsOnPauseAvailable @14 :Bool;
+  madsHandsOnPauseAvailableDEPRECATED @14 :Bool;
   preapLateralEngagementMode @15 :PreapLateralEngagementMode;
   radarOffset @16 :Float32;
 

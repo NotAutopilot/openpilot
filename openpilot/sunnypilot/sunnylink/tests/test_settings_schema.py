@@ -305,6 +305,7 @@ class TestKnownVehicleSettings(OpenpilotTestCase):
 
   def test_hands_on_settings_absent_from_remote_controls_and_rules(self, schema):
     keys = collect_all_keys(schema)
+    assert "TeslaPreapCooperativeSteering" not in keys
     assert "TeslaPreapHandsOnPause" not in keys
     assert "TeslaPreapHandsOnLevel" not in keys
     assert "TeslaPreapHandsOnMigrated" not in keys

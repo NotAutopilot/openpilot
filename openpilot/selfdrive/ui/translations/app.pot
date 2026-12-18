@@ -237,6 +237,7 @@ msgid "Pair device"
 msgstr ""
 
 #: openpilot/selfdrive/ui/widgets/setup.py
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
 msgid "Open"
 msgstr ""
 
@@ -888,10 +889,26 @@ msgid ""
 "Enable \"Always Offroad\" in Device panel, or turn vehicle off to toggle."
 msgstr ""
 
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
+msgid "Development Settings"
+msgstr ""
+
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
+msgid "Cooperative Steering"
+msgstr ""
+
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
+msgid "Steering assistance yields to light steering input. Applies next drive."
+msgstr ""
+
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
 msgid ""
-"Which EPAS hands-on level pauses steering. 1 is lightest, 3 is heaviest. "
-"Default 2. Applies on the next drive."
+"For development only. These experimental features are not for use on public "
+"roads."
+msgstr ""
+
+#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/nap.py
+msgid "Continue"
 msgstr ""
 
 #: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
@@ -899,22 +916,8 @@ msgid "Cooperative Steering (Beta)"
 msgstr ""
 
 #: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Hands-On Pause"
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid ""
-"Off: takeover disengages. On: pause steering only; resume 1 second after "
-"release. Canceled cruise stays off. Applies next drive."
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
 msgid ""
 "Enable \"Always Offroad\" in Device panel, or turn vehicle off to change."
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Hands-On Level"
 msgstr ""
 
 #: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
@@ -945,10 +948,6 @@ msgstr ""
 msgid ""
 "Allows the driver to provide limited steering input while openpilot is "
 "engaged."
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Enable Hands-On Pause to change the level."
 msgstr ""
 
 #: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py

@@ -5,26 +5,26 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-from openpilot.common.params import Params
+from pathlib import Path
+
+from openpilot.common.params import ParamKeyFlag, Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.system.params_migration import TORQUE_CONTROL_TUNE_MIGRATION_VERSION, _migrate_model_bundle_slots, \
-  _migrate_preap_hands_on, _migrate_torque_control_tune
+  _migrate_torque_control_tune, clear_conflicting_preap_steering
 
 
-class TestHandsOnMigration(OpenpilotTestCase):
-  def test_existing_toggle_requires_local_opt_in_once(self):
+class TestPreapSteeringMigration(OpenpilotTestCase):
+  def test_retiring_pause_cannot_activate_a_conflicting_opt_in(self):
     params = Params()
-    params.put_bool("TeslaPreapHandsOnPause", True, block=True)
-    params.put("TeslaPreapHandsOnLevel", 1, block=True)
-    _migrate_preap_hands_on(params)
-    assert not params.get_bool("TeslaPreapHandsOnPause")
-    assert params.get("TeslaPreapHandsOnLevel") == 2
-
-    params.put_bool("TeslaPreapHandsOnPause", True, block=True)
-    params.put("TeslaPreapHandsOnLevel", 3, block=True)
-    _migrate_preap_hands_on(params)
-    assert params.get_bool("TeslaPreapHandsOnPause")
-    assert params.get("TeslaPreapHandsOnLevel") == 3
+    pause = Path(params.get_param_path("TeslaPreapHandsOnPause"))
+    for old_pause, coop, expected in ((True, True, False), (True, False, False), (False, True, True), (None, True, True)):
+      if old_pause is not None:
+        pause.write_bytes(b"1" if old_pause else b"0")
+      params.put_bool("TeslaPreapCooperativeSteering", coop, block=True)
+      clear_conflicting_preap_steering(params)
+      params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
+      assert not pause.exists()
+      assert params.get_bool("TeslaPreapCooperativeSteering") == expected
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):

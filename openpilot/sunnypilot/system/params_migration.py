@@ -5,6 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import json
+from pathlib import Path
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import CAR_LIST_JSON_OUT
@@ -68,13 +69,13 @@ def _migrate_car_platform_bundle(_params):
   cloudlog.info(f"params_migration: CarPlatformBundle migrated {old_platform!r} -> {new_platform!r}")
 
 
-def _migrate_preap_hands_on(params):
-  # An old Vehicle toggle or cloud backup is not consent to a development feature.
-  if not params.get_bool("TeslaPreapHandsOnMigrated"):
-    params.put_bool("TeslaPreapHandsOnPause", False, block=True)
-    params.put_bool("TeslaPreapHandsOnMigrated", True, block=True)
-  if params.get("TeslaPreapHandsOnLevel") == 1:
-    params.put("TeslaPreapHandsOnLevel", 2, block=True)
+def clear_conflicting_preap_steering(params):
+  # Both options set used to disable both. Preserve that decision before
+  # clear_all removes the retired key, rather than enabling steering on upgrade.
+  if params.get_bool("TeslaPreapCooperativeSteering"):
+    old_pause = Path(params.get_param_path("TeslaPreapHandsOnPause"))
+    if old_pause.exists() and old_pause.read_bytes() == b"1":
+      params.put_bool("TeslaPreapCooperativeSteering", False, block=True)
 
 
 def _migrate_tesla_mads_screen_button(_params):
@@ -162,7 +163,6 @@ def run_migration(_params):
 
   # seed TeslaMadsScreenButton for existing Tesla installs
   _migrate_tesla_mads_screen_button(_params)
-  _migrate_preap_hands_on(_params)
 
   # seed the chestnut model slot from the pre-split single slot
   _migrate_model_bundle_slots(_params)

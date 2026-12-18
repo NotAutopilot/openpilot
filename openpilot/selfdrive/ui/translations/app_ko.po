@@ -327,10 +327,6 @@ msgstr ""
 msgid "Enable ADB"
 msgstr "ADB 사용"
 
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Enable Hands-On Pause to change the level."
-msgstr ""
-
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Enable Lane Departure Warnings"
 msgstr "차선 이탈 경고 사용"
@@ -444,14 +440,6 @@ msgstr "휴대폰에서 https://connect.comma.ai 에 접속하세요"
 #: openpilot/selfdrive/ui/layouts/sidebar.py
 msgid "HIGH"
 msgstr "높음"
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Hands-On Level"
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid "Hands-On Pause"
-msgstr ""
 
 #: openpilot/system/ui/widgets/network.py
 msgid "Hidden Network"
@@ -586,12 +574,6 @@ msgstr "온라인"
 
 #: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
 msgid "Off"
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid ""
-"Off: takeover disengages. On: pause steering only; resume 1 second after "
-"release. Canceled cruise stays off. Applies next drive."
 msgstr ""
 
 #: openpilot/selfdrive/ui/widgets/setup.py
@@ -980,12 +962,6 @@ msgstr ""
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "When enabled, pressing the accelerator pedal will disengage sunnypilot."
-msgstr ""
-
-#: openpilot/selfdrive/ui/sunnypilot/layouts/settings/vehicle/brands/tesla.py
-msgid ""
-"Which EPAS hands-on level pauses steering. 1 is lightest, 3 is heaviest. "
-"Default 2. Applies on the next drive."
 msgstr ""
 
 #: openpilot/selfdrive/ui/layouts/sidebar.py

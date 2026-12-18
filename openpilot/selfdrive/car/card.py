@@ -20,6 +20,7 @@ from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.tesla.preap.sp.carstate import PreAPCarState
 from opendbc.car.tesla.values import CAR
+from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
@@ -366,12 +367,14 @@ class Car:
       # using the same pandaStates sample this loop already trusts.
       cc = getattr(self.CI, "CC", None)
       if hasattr(cc, "set_panda_steer_allowed"):
-        # A hands-on pause keeps pedal cruise allowed. It is not a steering grant.
+        # A Panda steering veto takes precedence over cruise authority.
         pandas = self.sm['pandaStates']
         steer_allowed = self.sm.all_checks(['pandaStates']) and bool(pandas) and (
           pandas[0].safetyModel == car.CarParams.SafetyModel.teslaPreap and
           (pandas[0].controlsAllowed or pandas[0].controlsAllowedLateral) and not pandas[0].steeringControlInhibited
         )
+        if steer_allowed and preap_cooperative_steering(self.CI.CP):
+          steer_allowed = pandas[0].safetyParam == self.CI.CP.safetyConfigs[0].safetyParam and pandas[0].controlsAllowedLateral
         cc.set_panda_steer_allowed(steer_allowed)
       self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
       can_sends = list(can_sends)

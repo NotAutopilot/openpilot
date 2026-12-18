@@ -253,18 +253,19 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
       assert "offroad_only" in _flatten_rule_types(item.get("enablement"))
     assert _find_item(schema, "NAPRadarOffset") is None
 
-  def test_hands_on_and_retired_settings_excluded_from_backup_and_restore(self):
+  def test_cooperative_steering_and_retired_settings_excluded_from_backup_and_restore(self):
     from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
 
     manager = BackupManagerSP()
-    manager.params.put_bool("TeslaPreapHandsOnPause", False, block=True)
-    manager.params.put("TeslaPreapHandsOnLevel", 2, block=True)
-    manager.params.put_bool("TeslaPreapHandsOnMigrated", False, block=True)
+    manager.params.put_bool("TeslaPreapCooperativeSteering", False, block=True)
+    old_pause = Path(manager.params.get_param_path("TeslaPreapHandsOnPause"))
+    old_pause.write_bytes(b"0")
     manager.params.put("LongitudinalPersonality", 0, block=True)
     # A device upgraded from the seven-distance picker may still have its file.
     old_distance = Path(manager.params.get_param_path("NAPFollowDistance"))
     old_distance.write_bytes(b"4")
     backup = manager._collect_config_data()
+    assert "TeslaPreapCooperativeSteering" not in backup
     assert "TeslaPreapHandsOnPause" not in backup
     assert "TeslaPreapHandsOnLevel" not in backup
     assert "TeslaPreapHandsOnMigrated" not in backup
@@ -273,15 +274,17 @@ class TestTeslaPreAPSettings(OpenpilotTestCase):
 
     # Older backups can contain retired or local-only keys in any casing.
     manager._apply_config({
+      "teslapreapcooperativesteering": "MQ==",
       "TeslaPreapHandsOnPause": "MQ==",
       "teslapreaphandsonlevel": "Mw==",
       "TeslaPreapHandsOnMigrated": "MQ==",
       "napfollowdistance": "NQ==",
       "LongitudinalPersonality": "Mg==",
     })
-    assert manager.params.get("TeslaPreapHandsOnPause") is False
-    assert manager.params.get("TeslaPreapHandsOnLevel") == 2
-    assert manager.params.get("TeslaPreapHandsOnMigrated") is False
+    assert manager.params.get("TeslaPreapCooperativeSteering") is False
+    assert old_pause.read_bytes() == b"0"
+    assert not Path(manager.params.get_param_path("TeslaPreapHandsOnLevel")).exists()
+    assert not Path(manager.params.get_param_path("TeslaPreapHandsOnMigrated")).exists()
     assert old_distance.read_bytes() == b"4"
     assert manager.params.get("LongitudinalPersonality") == 2
 

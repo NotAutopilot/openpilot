@@ -5,6 +5,10 @@ import from here so the safety-critical instruction strings (EPAS flash,
 calibration, restore) have a single source.
 """
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
+from opendbc.car.tesla.preap.sp.platform import is_preap_ui_platform
+
+
+COOPERATIVE_STEERING = "TeslaPreapCooperativeSteering"
 
 
 DEFAULTS = {
@@ -23,14 +27,12 @@ DEFAULTS = {
   NAPParamKeys.BRAKE_FACTOR: 1.0,
   NAPParamKeys.FORCE_PRE_AP: False,
   NAPParamKeys.ENABLED: False,
-  "TeslaPreapHandsOnPause": False,
-  "TeslaPreapHandsOnLevel": 2,
+  COOPERATIVE_STEERING: False,
 }
 
 # Preset values for float/int params exposed as multiple-button selectors.
 BRAKE_FACTOR_PRESETS = [0.5, 1.0, 1.5, 2.0]
 PEDAL_CAN_BUS_VALUES = [0, 2]
-HANDS_ON_LEVELS = [2, 3]
 
 # Radar lateral offset bounds (meters). Added to radar yRel in
 # radar_interface.py. Negative = shift toward left; positive = toward right.
@@ -210,6 +212,29 @@ def find_preset_index(presets: list, value, default: int = 0) -> int:
     return presets.index(value)
   except ValueError:
     return min(range(len(presets)), key=lambda i: abs(presets[i] - value))
+
+
+def development_settings_available() -> bool:
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  from openpilot.sunnypilot.mads.helpers import is_mads_required
+  cp_sp = ui_state.CP_SP
+  if cp_sp is None or not is_mads_required(cp_sp):
+    return False
+  bundle = ui_state.params.get("CarPlatformBundle")
+  return is_preap_ui_platform(bundle.get("platform", "") if isinstance(bundle, dict) else "", ui_state.CP)
+
+
+def development_settings_enabled() -> bool:
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  return ui_state.is_offroad() and development_settings_available()
+
+
+def set_cooperative_steering(checked: bool) -> bool:
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  params = ui_state.params
+  if development_settings_enabled():
+    params.put_bool(COOPERATIVE_STEERING, checked, block=True)
+  return params.get_bool(COOPERATIVE_STEERING)
 
 
 def pedal_calibration_entry_block_reason() -> str | None:

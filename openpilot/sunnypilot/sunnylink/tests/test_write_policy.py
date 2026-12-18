@@ -34,18 +34,16 @@ def test_modern_steering_mode_allowed():
   assert evaluate_param_write("MadsSteeringMode", 1, MODERN).allow
 
 
-def test_hands_on_settings_are_always_local_only():
-  writes = {
-    "TeslaPreapHandsOnPause": (True, False),
-    "TeslaPreapHandsOnLevel": (1, 2, 3),
-    "TeslaPreapHandsOnMigrated": (True, False),
-  }
+def test_preap_steering_requires_local_consent():
   for caps in (PREAP, PREAP_COUPLED, MODERN, None):
-    for key, values in writes.items():
-      for value in values:
-        decision = evaluate_param_write(key, value, caps)
-        assert not decision.allow
-        assert decision.reason == "local_only"
+    for value in (True, False):
+      decision = evaluate_param_write("TeslaPreapCooperativeSteering", value, caps)
+      assert not decision.allow
+      assert decision.reason == "local_only"
+    for key in ("TeslaPreapHandsOnPause", "TeslaPreapHandsOnLevel", "TeslaPreapHandsOnMigrated"):
+      decision = evaluate_param_write(key, 1, caps)
+      assert not decision.allow
+      assert decision.reason == "retired_key"
 
 
 def test_hardware_rejected_on_modern_and_preap():

@@ -61,6 +61,7 @@ class TestSunnylinkdMethods(OpenpilotTestCase):
     monkeypatch.setattr(sunnylinkd, "generate_capabilities", lambda params: {"tesla_preap": True})
     mixed_params = {
       "GithubUsername": "attacker",
+      "TeslaPreapCooperativeSteering": "MQ==",
       "TeslaPreapHandsOnPause": "MQ==",
       "TeslaPreapHandsOnLevel": "Mw==",
       "TeslaPreapHandsOnMigrated": "MQ==",

@@ -11,6 +11,7 @@ from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.vehicle_model import VehicleModel
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
@@ -51,6 +52,7 @@ class Controls(ControlsExt):
     self.pm = messaging.PubMaster(['carControl', 'controlsState'] + self.pm_services_ext)
 
     self.steer_limited_by_safety = False
+    self.cooperative_steering = preap_cooperative_steering(self.CP)
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -128,6 +130,8 @@ class Controls(ControlsExt):
     if model_v2.meta.laneChangeState != LaneChangeState.off:
       CC.leftBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.left
       CC.rightBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.right
+      if self.cooperative_steering:
+        CC.laneChangeActive = model_v2.meta.laneChangeState in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing)
 
     if not CC.latActive:
       self.LaC.reset()
@@ -199,8 +203,12 @@ class Controls(ControlsExt):
     if self.lat_active:
       CO = self.sm['carOutput']
       if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
-        self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
-                                              STEER_ANGLE_SATURATION_THRESHOLD
+        # Keep the transmitted angle in carOutput. Only subtract the intentional
+        # driver contribution, never the part clipped by the physical limits.
+        baseline = CO.actuatorsOutput.steeringAngleDeg
+        if self.cooperative_steering:
+          baseline -= CO.actuatorsOutput.cooperativeOffsetDeg
+        self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - baseline) > STEER_ANGLE_SATURATION_THRESHOLD
       else:
         self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
 

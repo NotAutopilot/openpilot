@@ -10,9 +10,7 @@ import time
 from openpilot.cereal import log, custom
 
 from opendbc.car import structs
-from opendbc.car.tesla.preap.sp.platform import is_preap_platform
-from opendbc.car.tesla.preap.constants import get_hands_on_disengage_level
-from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
+from opendbc.car.tesla.preap.sp.platform import is_preap_platform, preap_cooperative_steering
 from opendbc.car.hyundai.values import HyundaiFlags
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived.events import ET
@@ -31,10 +29,9 @@ SafetyModel = structs.CarParams.SafetyModel
 
 SET_SPEED_BUTTONS = (ButtonType.accelCruise, ButtonType.resumeCruise, ButtonType.decelCruise, ButtonType.setCruise)
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
-HANDS_ON_RESUME_US = 1_000_000
-# Same 200-sample bound already used for controlsMismatchLateral. Pending first
-# grant uses it; a drop after grant is loss and disables immediately.
 LATERAL_MISMATCH_MAX_COUNT = 200
+# pandaStates runs at 10 Hz. Never hold a momentary pull past five reports.
+COOP_GRANT_TIMEOUT_US = 500_000
 UINT32_MASK = 0xFFFFFFFF
 
 
@@ -75,12 +72,7 @@ class ModularAssistiveDrivingSystem:
     self._freeze_mads_snapshot = (
       caps.mads_required and getattr(self.CP_SP, "madsCapabilityContractVersion", 0) >= 1
     )
-    self._hands_on_pause_available = (
-      is_preap_platform(self.CP)
-      and bool(getattr(self.CP_SP, "madsHandsOnPauseAvailable", False))
-      and bool(int(getattr(self.CP_SP, "flags", 0) or 0) & int(TeslaFlagsSP.PREAP_HANDS_ON_PAUSE))
-    )
-    self.reset_hands_on_pause()
+    self.reset_cooperative_steering()
 
     # Required-MADS platforms consume only the frozen typed snapshot.
     if persist_required_mads(self.params, self.CP_SP):
@@ -120,24 +112,11 @@ class ModularAssistiveDrivingSystem:
     return False
 
   def should_silent_lkas_enable(self, CS: structs.CarState) -> bool:
-    if self._hands_on_steering_inhibited:
-      return False
-
     if self.steering_mode_on_brake == MadsSteeringModeOnBrake.PAUSE and (CS.brakePressed or CS.regenBraking or self.pedal_pressed_non_gas_pressed(CS)):
       return False
 
     if self.events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT):
       return False
-
-    if self._hands_on_pause_available:
-      if self.events_sp.has(EventNameSP.lkasDisable):
-        return False
-      if self.events.has(EventName.driverUnresponsive3) or self.events.has(EventName.driverDistracted3):
-        return False
-      if self.events.contains(ET.NO_ENTRY) or self.events.contains(ET.IMMEDIATE_DISABLE):
-        return False
-      if self.events_sp.contains(ET.NO_ENTRY) or self.events_sp.contains(ET.IMMEDIATE_DISABLE):
-        return False
 
     return True
 
@@ -165,109 +144,80 @@ class ModularAssistiveDrivingSystem:
     if self.state_machine.state != State.paused:
       self.events_sp.add(EventNameSP.silentLkasDisable)
 
-  def reset_hands_on_pause(self) -> None:
-    # Passive CarParams contain noOutput/0, not the next active steering threshold.
-    configs = self.CP.safetyConfigs
-    self._hands_on_disengage_level = get_hands_on_disengage_level(configs[0].safetyParam if configs else 0)
-    self._hands_on_steering_inhibited = False
-    self._reset_hands_on_clear_timer()
-    self._lateral_permission_acquired = False
-    self._lateral_permission_acquire_counter = 0
+  def reset_cooperative_steering(self) -> None:
+    # Passive CarParams use noOutput/0. Never carry a pending pull across modes.
+    self._cooperative_steering = preap_cooperative_steering(self.CP)
+    self._coop_pull_ts = None
 
-  def _reset_hands_on_clear_timer(self):
-    self._hands_on_clear_timing = False
-    self._hands_on_clear_ts = 0
+  def _disable_preap_steering(self) -> None:
+    self._coop_pull_ts = None
+    if self.state_machine.state in ENABLED_STATES and not self.events_sp.has(EventNameSP.lkasDisable):
+      self.events_sp.add(EventNameSP.lkasDisable)
 
-  def _hard_disable_from_pause(self) -> None:
-    self._hands_on_steering_inhibited = False
-    self._reset_hands_on_clear_timer()
-    self._lateral_permission_acquired = False
-    self._lateral_permission_acquire_counter = 0
-    if self.events_sp.has(EventNameSP.silentLkasDisable):
-      self.events_sp.remove(EventNameSP.silentLkasDisable)
-    if self.events_sp.has(EventNameSP.silentLkasEnable):
-      self.events_sp.remove(EventNameSP.silentLkasEnable)
-    if self.enabled or self.state_machine.state == State.paused:
-      if not self.events_sp.has(EventNameSP.lkasDisable):
-        self.events_sp.add(EventNameSP.lkasDisable)
+  def _allow_coop_enable(self, granted: bool) -> bool:
+    # Keep the actual state machine disabled, including its engage chime.
+    # A longitudinal buttonEnable is not a steering request.
+    if self.state_machine.state in ENABLED_STATES:
+      if not granted:
+        self._disable_preap_steering()
+      return granted
 
-  def _update_hands_on_pause(self, CS: structs.CarState) -> bool:
-    """Return whether MADS may accept an enable event on this frame."""
-    if not self._hands_on_pause_available:
-      return True
-
-    tesla_preap = getattr(SafetyModel, "teslaPreap", None)
-    pandas = []
-    for ps in self.selfdrive.sm['pandaStates']:
-      if tesla_preap is not None and ps.safetyModel == tesla_preap:
-        pandas.append(ps)
-      elif ps.safetyModel not in IGNORED_SAFETY_MODES and getattr(ps, "steeringControlInhibited", False):
-        pandas.append(ps)
-
-    if hasattr(self.selfdrive.sm, "all_checks"):
-      panda_fresh = bool(self.selfdrive.sm.all_checks(["pandaStates"]))
-    else:
-      updated = getattr(self.selfdrive.sm, "updated", None)
-      panda_fresh = True if updated is None else bool(updated.get("pandaStates", False))
-    cs_fresh = bool(getattr(self.selfdrive, "cs_fresh", True))
-    panda_inhibited = (not pandas) or any(bool(getattr(ps, "steeringControlInhibited", False)) for ps in pandas)
-    panda_lat_lost = bool(pandas) and any(not bool(getattr(ps, "controlsAllowedLateral", True)) for ps in pandas)
-
-    epas_fault = bool(getattr(CS, "steerFaultPermanent", False) or getattr(CS, "steerFaultTemporary", False))
-    door_or_gear = bool(getattr(CS, "doorOpen", False) or CS.gearShifter != GearShifter.drive)
-    dm_lock = bool(
-      self.events.has(EventName.driverUnresponsive3) or self.events.has(EventName.driverDistracted3)
-    )
-    mads_enable = self.events_sp.has(EventNameSP.lkasEnable) or self.events_sp.has(EventNameSP.silentLkasEnable)
-    lat_requested = bool(self.enabled or self.state_machine.state in ENABLED_STATES or mads_enable)
-    if not lat_requested:
-      self._lateral_permission_acquired = False
-      self._lateral_permission_acquire_counter = 0
-
-    established_lat_lost = panda_lat_lost and self._lateral_permission_acquired
-    hard_event = bool(
-      epas_fault
-      or self.events_sp.has(EventNameSP.lkasDisable)
-      or door_or_gear
-      or (not cs_fresh)
-      or (not pandas)
-      or (not panda_fresh)
-      or established_lat_lost
-      or dm_lock
-      or self.events_sp.has(EventNameSP.controlsMismatchLateral)
-      or self.events.contains(ET.IMMEDIATE_DISABLE)
-      or self.events_sp.contains(ET.IMMEDIATE_DISABLE)
-    )
-    if lat_requested and not hard_event:
-      if panda_lat_lost:
-        self._lateral_permission_acquire_counter += 1
-        if self._lateral_permission_acquire_counter >= LATERAL_MISMATCH_MAX_COUNT:
-          hard_event = True
-      else:
-        self._lateral_permission_acquired = True
-        self._lateral_permission_acquire_counter = 0
-    if hard_event:
-      self._hard_disable_from_pause()
+    if self.CP.passive or not self.selfdrive.initialized or self.state_machine.check_contains(ET.USER_DISABLE):
+      self._coop_pull_ts = None
+      return False
+    if not self.events_sp.has(EventNameSP.lkasEnable) and self._coop_pull_ts is None:
+      return False
+    if self.state_machine.check_contains(ET.NO_ENTRY):
+      self._coop_pull_ts = None
+      self.state_machine.add_current_alert_types(ET.NO_ENTRY)
       return False
 
-    # Time the driver's release in parallel with Panda's hold. Both must clear.
-    level = getattr(CS, "handsOnLevel", None)
-    if level is None or level >= self._hands_on_disengage_level:
-      self._hands_on_steering_inhibited = True
-      self._reset_hands_on_clear_timer()
-    elif panda_inhibited or self._hands_on_steering_inhibited:
-      self._hands_on_steering_inhibited = True
-      now = _mono_us()
-      if not self._hands_on_clear_timing:
-        self._hands_on_clear_timing = True
-        self._hands_on_clear_ts = now
-      elif _elapsed_us(now, self._hands_on_clear_ts) >= HANDS_ON_RESUME_US and not panda_inhibited and (not self.enabled or not panda_lat_lost):
-        self._hands_on_steering_inhibited = False
-        self._reset_hands_on_clear_timer()
+    now = _mono_us()
+    if self._coop_pull_ts is None:
+      self._coop_pull_ts = now
+    elif _elapsed_us(now, self._coop_pull_ts) >= COOP_GRANT_TIMEOUT_US:
+      self._coop_pull_ts = None
+      self.events_sp.add(EventNameSP.controlsMismatchLateral)
+      self.selfdrive.state_machine.current_alert_types.append(ET.NO_ENTRY)
+      return False
 
-    if self._hands_on_steering_inhibited and self.enabled:
-      self.transition_paused_state()
-    return not self._hands_on_steering_inhibited
+    # A cached true from before this pull is not acknowledgement.
+    if not granted or not self.selfdrive.sm.updated["pandaStates"]:
+      return False
+    self._coop_pull_ts = None
+    if not self.events_sp.has(EventNameSP.lkasEnable):
+      self.events_sp.add(EventNameSP.lkasEnable)
+    return True
+
+  def _update_preap_steering(self, CS: structs.CarState) -> bool:
+    # A takeover must win even if a brake pause coincides with the disable edge.
+    if CS.steeringDisengage:
+      self._disable_preap_steering()
+      return False
+    if not self._cooperative_steering:
+      return True
+
+    sm = self.selfdrive.sm
+    pandas = sm["pandaStates"]
+    if (CS.steerFaultPermanent or CS.steerFaultTemporary
+        or CS.doorOpen or CS.gearShifter != GearShifter.drive or not self.selfdrive.cs_fresh
+        or self.events.has(EventName.driverUnresponsive3) or self.events.has(EventName.driverDistracted3)
+        or self.events_sp.has(EventNameSP.lkasDisable) or self.events_sp.has(EventNameSP.controlsMismatchLateral)
+        or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE)
+        or not sm.all_checks(["pandaStates"]) or not pandas or pandas[0].safetyModel != SafetyModel.teslaPreap):
+      self._disable_preap_steering()
+      return False
+
+    granted = True
+    for ps in pandas:
+      if ps.safetyModel in IGNORED_SAFETY_MODES:
+        continue
+      if ps.steeringControlInhibited or (ps.safetyModel == SafetyModel.teslaPreap and ps.safetyParam != self.CP.safetyConfigs[0].safetyParam):
+        self._disable_preap_steering()
+        return False
+      if ps.safetyModel == SafetyModel.teslaPreap and not ps.controlsAllowedLateral:
+        granted = False
+    return self._allow_coop_enable(granted)
 
   def replace_event(self, old_event: int, new_event: int):
     self.events.remove(old_event)
@@ -285,8 +235,8 @@ class ModularAssistiveDrivingSystem:
       self.lateral_mismatch_counter += 1
 
   def update_events(self, CS: structs.CarState) -> bool:
+    preap = is_preap_platform(self.CP)
     if not self.selfdrive.enabled and self.enabled:
-      preap = is_preap_platform(self.CP)
       if CS.standstill:
         if self.events.has(EventName.doorOpen):
           if preap:
@@ -341,7 +291,7 @@ class ModularAssistiveDrivingSystem:
         self.events.remove(EventName.pcmEnable)
         # Pre-AP long request is buttonEnable from Longitudinal.enable.
         # UEM-off still blocks pcmEnable (lat pull) but must not swallow long.
-        if not is_preap_platform(self.CP):
+        if not preap:
           self.events.remove(EventName.buttonEnable)
     else:
       # Stateful MAIN only. Momentary Pre-AP must not treat cruiseState.available as a stalk.
@@ -349,7 +299,7 @@ class ModularAssistiveDrivingSystem:
         if CS.cruiseState.available and not self.selfdrive.CS_prev.cruiseState.available:
           self.events_sp.add(EventNameSP.lkasEnable)
 
-    if is_preap_platform(self.CP):
+    if preap:
       # Long-only disable is buttonCancel. OP already consumed it this frame.
       # Leave MADS lat up unless lkasDisable / hard events say otherwise.
       self.events.remove(EventName.buttonCancel)
@@ -382,18 +332,16 @@ class ModularAssistiveDrivingSystem:
             self.events_sp.remove(EventNameSP.lkasEnable)
             self.events_sp.add(EventNameSP.pedalPressedAlertOnly)
 
-    allow_enable = self._update_hands_on_pause(CS)
+    allow_enable = not preap or self._update_preap_steering(CS)
     if not allow_enable:
       for event in (EventNameSP.lkasEnable, EventNameSP.silentLkasEnable):
         if self.events_sp.has(event):
           self.events_sp.remove(event)
-    if is_preap_platform(self.CP):
-      if self.events_sp.has(EventNameSP.lkasDisable) or self.events.contains(ET.IMMEDIATE_DISABLE) or self.events_sp.contains(ET.IMMEDIATE_DISABLE):
-        if self.events_sp.has(EventNameSP.silentLkasDisable):
-          self.events_sp.remove(EventNameSP.silentLkasDisable)
-        if self.events_sp.has(EventNameSP.silentLkasEnable):
-          self.events_sp.remove(EventNameSP.silentLkasEnable)
-
+    if preap and (self.events_sp.has(EventNameSP.lkasDisable) or self.state_machine.check_contains(ET.IMMEDIATE_DISABLE)):
+      if self.events_sp.has(EventNameSP.silentLkasDisable):
+        self.events_sp.remove(EventNameSP.silentLkasDisable)
+      if self.events_sp.has(EventNameSP.silentLkasEnable):
+        self.events_sp.remove(EventNameSP.silentLkasEnable)
 
     if allow_enable and self.should_silent_lkas_enable(CS):
       if self.state_machine.state == State.paused:
@@ -419,7 +367,7 @@ class ModularAssistiveDrivingSystem:
     allow_enable = self.update_events(CS)
 
     if not self.CP.passive and self.selfdrive.initialized:
-      # Longitudinal buttonEnable is shared with openpilot. It must not bypass a steering pause.
+      # A shared longitudinal buttonEnable must not bypass the cooperative steering grant.
       self.enabled, self.active = self.state_machine.update(allow_enable=allow_enable)
 
     # Copy of previous SelfdriveD states for MADS events handling

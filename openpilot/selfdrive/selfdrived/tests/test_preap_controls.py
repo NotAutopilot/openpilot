@@ -2,6 +2,7 @@ import pytest
 
 from opendbc.car.structs import car
 from opendbc.car.tesla.preap.nap_conf import NAPConf
+from opendbc.car.tesla.preap.sp.platform import PREAP_FLAG_COOPERATIVE_STEERING
 from openpilot.cereal import custom, log, messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
@@ -230,14 +231,39 @@ def test_preap_rejects_incompatible_active_params(start_selfdrived, invalid):
   assert sd.CP.safetyConfigs[0].safetyModel == SafetyModel.noOutput
 
 
-def test_preap_active_snapshot_restores_hands_on_threshold_after_training(start_selfdrived):
+def test_preap_passive_discards_pending_cooperative_pull(start_selfdrived):
   sd = start_selfdrived(passive=True)
-  sd.params.put_bool("NAPEnabled", True, block=True)
-  _publish(sd.params, passive=False, safety_param=8 | (3 << 8))
-  sd._sync_preap_controls_flag()
+  safety_param = 3 | PREAP_FLAG_COOPERATIVE_STEERING
+  ps = log.PandaState.new_message(safetyModel="teslaPreap", safetyParam=safety_param)
+  sd.sm.data["pandaStates"] = [ps]
+  sd.sm.alive["pandaStates"] = sd.sm.freq_ok["pandaStates"] = sd.sm.valid["pandaStates"] = sd.sm.updated["pandaStates"] = True
+
+  def switch_mode(passive):
+    sd.params.put_bool("NAPEnabled", not passive, block=True)
+    _publish(sd.params, passive=passive, safety_param=safety_param)
+    sd._sync_preap_controls_flag()
+
+  switch_mode(False)
   sd.step()
   assert not sd.CP.passive
-  assert sd.mads._hands_on_disengage_level == 3
+  sd.events.clear()
+  sd.events_sp.clear()
+  sd.events_sp.add(EventNameSP.lkasEnable)
+  sd.mads.update(sd.data_sample())
+  assert not sd.mads.enabled
+  assert not sd.events_sp.has(EventNameSP.lkasEnable)
+
+  # Even a passive interval between frames must invalidate the request.
+  switch_mode(True)
+  switch_mode(False)
+  ps.controlsAllowedLateral = True
+  sd.step()
+  assert not sd.CP.passive and not sd.mads.enabled
+  sd.events.clear()
+  sd.events_sp.clear()
+  sd.events_sp.add(EventNameSP.lkasEnable)
+  sd.mads.update(sd.data_sample())
+  assert sd.mads.active
 
 
 def test_preap_requires_training_and_openpilot_toggle(start_selfdrived):

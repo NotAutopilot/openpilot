@@ -119,8 +119,7 @@ def initialize_params(params) -> list[dict[str, Any]]:
   # tesla
   keys.extend([
     "TeslaCoopSteering",
-    "TeslaPreapHandsOnPause",
-    "TeslaPreapHandsOnLevel",
+    "TeslaPreapCooperativeSteering",
     "TeslaMadsScreenButton",
     "NAPForcePreAP",
     "NAPEnabled",

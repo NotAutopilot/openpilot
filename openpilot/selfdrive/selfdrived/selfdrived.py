@@ -823,7 +823,7 @@ class SelfdriveD:
       config.safetyModel = published.safetyModel
       config.safetyParam = published.safetyParam
 
-    self.mads.reset_hands_on_pause()
+    self.mads.reset_cooperative_steering()
     if updated.passive:
       self._pedal_lookahead = None
       self.prev_preap_chimes = PreAPChimeState()
