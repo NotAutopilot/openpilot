@@ -773,8 +773,7 @@ class TestSteeringTakeoverPedalOutput(unittest.TestCase):
       use_pedal=True,
       pedal_factor=1.0,
       pedal_can_zero=False,
-      di_to_pedal=lambda pedal_di: pedal_di,
-      pedal_to_di=lambda pedal: pedal,
+      pedal_zero_for_factor=lambda factor: 0.0,
       get_pedal_profile_values=lambda: PEDAL_MAX_VALUES,
     )
     self.enterContext(patch("opendbc.car.tesla.preap.carcontroller.nap_conf", conf))
