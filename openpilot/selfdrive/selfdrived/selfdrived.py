@@ -116,6 +116,7 @@ class SelfdriveD:
                          and self.CP.openpilotLongitudinalControl and not self.CP.pcmCruise)
     self._pedal_messages_valid = False
     self._pedal_enable_blocked = False
+    self._pedal_lookahead = None
 
     ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan'] + ['modelDataV2SP', 'longitudinalPlanSP']
     if SIMULATION:
@@ -328,20 +329,8 @@ class SelfdriveD:
       ).to_msg()
       self.events_sp.add_from_msg(car_events_sp)
 
-      # Tesla Pre-AP lat/long engage and disengage prompts. Long follows
-      # enableLongControl (stalk/brake intent), not interceptor handshake
-      # and not gas override. Override keeps enableLongControl true.
       if self._preap_pedal:
         pedal_long_active = bool(CS.cruiseState.enabled and getattr(CS, 'pedalLongActive', False))
-        chimes, self.prev_preap_chimes = update_preap_chimes(
-          lat_engaged=bool(CS.cruiseState.enabled),
-          long_engaged=bool(getattr(CS, 'enableLongControl', False)),
-          prev=self.prev_preap_chimes,
-        )
-        if chimes.long_engage:
-          self.events.add(EventName.pedalCruiseEnabled)
-        elif chimes.long_disengage:
-          self.events.add(EventName.pedalCruiseDisabled)
 
         # Two shapes of "regen is not enough, add friction brake": the carstate
         # flag covers weak regen under-delivering an in-envelope request; the
@@ -355,8 +344,6 @@ class SelfdriveD:
         )
         if getattr(CS, 'pedalMaxRegen', False) or regen_demand_overflow:
           self.events.add(EventName.pedalMaxRegen)
-      else:
-        self.prev_preap_chimes = PreAPChimeState()
 
       if self.CP.notCar:
         # wait for everything to init first
@@ -623,19 +610,45 @@ class SelfdriveD:
 
     # carState can lead the latched carStateSP intent. Remember a refusal even
     # if the intent isn't here yet, using the same final events as StateMachine.
-    if self._preap_pedal and CS.enableLongControl and not self.enabled and self.events.contains(ET.NO_ENTRY):
-      self._pedal_enable_blocked = True
+    if self._preap_pedal and not self.enabled and self.events.contains(ET.NO_ENTRY):
+      if CS.enableLongControl or self._pedal_lookahead is not None:
+        self._pedal_enable_blocked = True
+
+  def _align_pedal_intent(self, state, intent):
+    # carState is queued, carStateSP is conflated. A scheduler delay can put
+    # the next enable beside the preceding steering-only state. Pair it only
+    # with its exact CAN update on the next tick, never with a later high.
+    ahead, self._pedal_lookahead = self._pedal_lookahead, None
+    self._pedal_messages_valid = state is not None and state.valid and (intent is None or intent.valid)
+    if ahead is not None:
+      if state is None or state.logMonoTime != ahead.logMonoTime or state.carState.brakePressed:
+        self._pedal_messages_valid = False
+      # Never substitute another enable for the one sampled alongside this
+      # state. Cancels and forced disables must still reach the consumer.
+      if intent is not None and (intent.carStateSP.preapIntentSequence != ahead.carStateSP.preapIntentSequence or
+                                 intent.carStateSP.preapIntentEpoch != ahead.carStateSP.preapIntentEpoch):
+        self._pedal_messages_valid = False
+      return intent if intent is not None else ahead
+
+    if (self._pedal_messages_valid and state is not None and intent is not None and
+        not state.carState.enableLongControl and state.carState.canValid and not state.carState.canTimeout and
+        0 < intent.logMonoTime - state.logMonoTime <= 2 * DT_CTRL * 1e9 and
+        intent.carStateSP.preapLongitudinalIntent == custom.CarStateSP.PreapLongitudinalIntent.enable and
+        intent.carStateSP.preapLateralIntent == custom.CarStateSP.PreapLateralIntent.none):
+      self._pedal_lookahead = intent
+      return None
+    return intent
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
     CS = _car_state.carState if _car_state else self.CS_prev
     self.cs_fresh = _car_state is not None
     _car_state_sp = messaging.recv_one_or_none(self.car_state_sp_sock)
+    if self._preap_pedal:
+      _car_state_sp = self._align_pedal_intent(_car_state, _car_state_sp)
     self.cs_sp_fresh = _car_state_sp is not None
     if _car_state_sp is not None:
       self.CS_SP = _car_state_sp.carStateSP
-    if self._preap_pedal:
-      self._pedal_messages_valid = _car_state is not None and _car_state.valid and (_car_state_sp is None or _car_state_sp.valid)
 
     self.sm.update(0)
 
@@ -760,6 +773,16 @@ class SelfdriveD:
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
+      if self._preap_pedal:
+        # Report admission, not a request that the host might have rejected.
+        # Gas override leaves the accepted engagement intact.
+        chimes, self.prev_preap_chimes = update_preap_chimes(
+          lat_engaged=CS.cruiseState.enabled, long_engaged=self.enabled and CS.enableLongControl, prev=self.prev_preap_chimes,
+        )
+        if chimes.long_engage:
+          self.events.add(EventName.pedalCruiseEnabled)
+        elif chimes.long_disengage:
+          self.events.add(EventName.pedalCruiseDisabled)
     if not self.CP.notCar:
       self.mads.update(CS)
     self.update_alerts(CS)
@@ -802,6 +825,8 @@ class SelfdriveD:
 
     self.mads.reset_cooperative_steering()
     if updated.passive:
+      self._pedal_lookahead = None
+      self.prev_preap_chimes = PreAPChimeState()
       self.events.add(EventName.dashcamMode, static=True)
       self.enabled = self.active = False
       self.state_machine.state = State.disabled

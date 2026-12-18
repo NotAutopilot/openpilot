@@ -58,8 +58,14 @@ def pedal_cycle(start_selfdrived, monkeypatch):
   sd.sm.data["deviceState"] = log.DeviceState.new_message(freeSpacePercent=50)
   sd.sm.data["extrinsicsCalibration"] = log.ExtrinsicsCalibration.new_message(calStatus="calibrated")
 
-  def cycle(high, sequence=None, intent="none", *, blocked=False, can_valid=True, cs_valid=True, sp_valid=True):
-    cs = messaging.new_message("carState", valid=cs_valid)
+  now = 0
+
+  def cycle(high, sequence=None, intent="none", *, blocked=False, can_valid=True, cs_valid=True, sp_valid=True,
+            sp_offset_ms=0, lateral="none", gas=False):
+    nonlocal now
+    now += 10_000_000
+    cs = messaging.new_message("carState", valid=cs_valid, logMonoTime=now)
+    cs.carState.gasPressed = gas
     cs.carState.canValid = can_valid
     cs.carState.gearShifter = "drive"
     cs.carState.cruiseState.available = True
@@ -67,7 +73,8 @@ def pedal_cycle(start_selfdrived, monkeypatch):
     cs.carState.enableLongControl = bool(high)
     sp = None
     if sequence is not None:
-      sp = messaging.new_message("carStateSP", valid=sp_valid)
+      sp = messaging.new_message("carStateSP", valid=sp_valid, logMonoTime=now + sp_offset_ms * 1_000_000)
+      sp.carStateSP.preapLateralIntent = lateral
       sp.carStateSP.preapIntentSequence = sequence
       sp.carStateSP.preapLongitudinalIntent = intent
     monkeypatch.setattr(messaging, "recv_one", lambda sock: cs if high is not None else None)
@@ -80,9 +87,47 @@ def pedal_cycle(start_selfdrived, monkeypatch):
   return cycle
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+def test_preap_steering_only_pairs_leading_intent_and_chimes_once(pedal_cycle, repeated):
+  sd = pedal_cycle(False, 1, lateral="mainCruiseRequest", gas=True)
+  assert sd.mads.enabled and not sd.enabled
+  pedal_cycle(False, 2, lateral="mainCruiseRequest", gas=True)
+  pedal_cycle(False, 3, "enable", sp_offset_ms=10, gas=True)
+  assert not sd.enabled and not sd.events.has(EventName.pedalCruiseEnabled)
+  pedal_cycle(True, 3 if repeated else None, "enable", gas=True)
+  assert sd.enabled and sd.mads.enabled and sd.events.has(EventName.buttonEnable)
+  assert sd.events.has(EventName.pedalCruiseEnabled)
+  assert sd.AM.current_alert.alert_text_1 == "Pedal Cruise Engaged"
+  assert sd.AM.current_alert.alert_type == "pedalCruiseEnabled/permanent"
+  assert sd.AM.current_alert.audible_alert == log.SelfdriveState.AudibleAlert.engage
+  pedal_cycle(True, 3, "enable", gas=False)
+  assert sd.enabled and not sd.events.has(EventName.buttonEnable)
+  assert not sd.events.has(EventName.pedalCruiseEnabled) and not sd.events.has(EventName.pedalCruiseDisabled)
+  pedal_cycle(False, 4, "disable")
+  assert not sd.enabled and sd.events.has(EventName.pedalCruiseDisabled)
+
+
+@pytest.mark.parametrize("fault", ["no_entry", "mismatch", "timeout", "invalid", "cancel", "same_time_low"])
+def test_preap_unmatched_or_rejected_intent_cannot_chime_or_replay(pedal_cycle, fault):
+  offset = {"mismatch": 15, "same_time_low": 0}.get(fault, 10)
+  sd = pedal_cycle(False, 1, "enable", sp_offset_ms=offset, blocked=fault == "no_entry")
+  assert not sd.enabled and not sd.events.has(EventName.pedalCruiseEnabled)
+  if fault == "cancel":
+    pedal_cycle(False, 2, "disable")
+  else:
+    pedal_cycle(None if fault == "timeout" else True, cs_valid=fault != "invalid")
+  assert not sd.enabled and not sd.events.has(EventName.pedalCruiseEnabled)
+  pedal_cycle(True, 1, "enable")
+  assert not sd.enabled and not sd.events.has(EventName.pedalCruiseEnabled)
+  pedal_cycle(False, 3, "disable")
+  pedal_cycle(True, 4, "enable")
+  assert sd.enabled and sd.events.has(EventName.pedalCruiseEnabled)
+
+
 def test_preap_no_entry_before_delayed_pedal_intent_requires_fresh_pair(pedal_cycle):
   sd = pedal_cycle(True, blocked=True)
   assert sd.events.has(EventName.bigModelLoading) and not sd.enabled
+  assert not sd.events.has(EventName.pedalCruiseEnabled)
   pedal_cycle(True, 1, "enable")
   assert not sd.events.has(EventName.bigModelLoading)
   assert not sd.enabled and not sd.events.has(EventName.buttonEnable)
@@ -90,9 +135,9 @@ def test_preap_no_entry_before_delayed_pedal_intent_requires_fresh_pair(pedal_cy
   assert not sd.enabled
   pedal_cycle(False, 2, "disable")
   pedal_cycle(True)  # A clean carState-first request still tolerates transport skew.
-  assert not sd.enabled
+  assert not sd.enabled and not sd.events.has(EventName.pedalCruiseEnabled)
   pedal_cycle(True, 3, "enable")
-  assert sd.enabled
+  assert sd.enabled and sd.events.has(EventName.pedalCruiseEnabled)
 
 
 def test_preap_intent_before_state_does_not_queue_enable(pedal_cycle):

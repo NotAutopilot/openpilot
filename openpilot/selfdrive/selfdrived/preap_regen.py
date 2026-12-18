@@ -6,10 +6,8 @@ pedalMaxRegen flag covers the other failure shape: a request inside the
 envelope that weak battery regen fails to deliver.
 
 update_preap_chimes edge-detects lat and long engage/disengage. Long
-follows FSM intent (enableLongControl), not interceptor handshake, so a
-stalk engage chimes immediately. Gas override is not an engagement edge:
-enableLongControl stays true while the driver is on the pedal, so press
-and release are silent.
+requires both host admission and pedal intent, not interceptor handshake.
+Gas override leaves both true, so press and release are silent.
 """
 import math
 from typing import NamedTuple

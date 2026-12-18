@@ -342,6 +342,9 @@ class Car:
       self.pm.send('carParamsSP', cp_sp_send)
 
     cs_sp_send = messaging.new_message('carStateSP')
+    if self.v_cruise_helper.preap_pedal:
+      # The queued state and conflated intent describe the same CAN update.
+      cs_sp_send.logMonoTime = cs_send.logMonoTime
     cs_sp_send.valid = CS.canValid
     cs_sp_send.carStateSP = CS_SP
     self.pm.send('carStateSP', cs_sp_send)

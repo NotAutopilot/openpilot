@@ -209,18 +209,6 @@ class TestPreAPSelfdriveUpdateEvents:
     sd.update_events(cs)
     assert EventName.pedalPressed not in sd.events.names
 
-  def test_pedal_cruise_enabled_on_long_rising_with_gas_not_on_release(self):
-    sd = _preap_selfdrived()
-    sd.update_events(_cs(cruise_enabled=True, enable_long=False, gas=True))
-    assert EventName.pedalCruiseEnabled not in sd.events.names
-    sd.CS_prev = _cs(cruise_enabled=True, enable_long=False, gas=True)
-    sd.update_events(_cs(cruise_enabled=True, enable_long=True, gas=True))
-    assert EventName.pedalCruiseEnabled in sd.events.names
-    sd.CS_prev = _cs(cruise_enabled=True, enable_long=True, gas=True)
-    sd.update_events(_cs(cruise_enabled=True, enable_long=True, gas=False))
-    assert EventName.pedalCruiseEnabled not in sd.events.names
-    assert EventName.pedalCruiseDisabled not in sd.events.names
-
   def test_gas_rising_still_generic_pedal_pressed(self):
     sd = _preap_selfdrived()
     sd.disengage_on_accelerator = True
