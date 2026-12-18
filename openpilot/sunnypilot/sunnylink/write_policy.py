@@ -38,6 +38,7 @@ PREAP_LOCAL_ONLY_KEYS = frozenset({
   "NAPRadarOffset",
   "NAPForcePreAP",
   "NAPEnabled",
+  "NAPTrainingVersion",
   "NAPEpasRiskAccepted",
   "NAPScriptRunning",
   "NAPBrakeFactor",

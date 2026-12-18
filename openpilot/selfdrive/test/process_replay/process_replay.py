@@ -26,6 +26,7 @@ from openpilot.common.timeout import Timeout
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
 from openpilot.selfdrive.car.card import convert_to_capnp
+from openpilot.selfdrive.car.preap_enable import NAP_TRAINING_VERSION
 from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.selfdrive.test.process_replay.vision_meta import meta_from_camera_state, available_streams
 from openpilot.selfdrive.test.process_replay.capture import ProcessOutputCapture
@@ -741,8 +742,9 @@ def _replay_multi_process(
 
 
 def generate_params_config(lr=None, CP=None, fingerprint=None, custom_params=None) -> dict[str, Any]:
-  params_dict = {
+  params_dict: dict[str, Any] = {
     "OpenpilotEnabledToggle": True,
+    "NAPTrainingVersion": NAP_TRAINING_VERSION,
     "NAPEnabled": True,
     "DisengageOnAccelerator": True,
     "DisableLogging": False,

@@ -20,10 +20,10 @@ def main():
     device = '3X' if big else '4'
     gui_app.init_window(f'NotAutopilot - comma {device} simulator', fps=30)
     if big:
-      from openpilot.tools.sim.nap_onboarding.wizard import Wizard
+      from openpilot.selfdrive.ui.nap_onboarding.wizard import Wizard
       gui_app.push_widget(Wizard())
     else:
-      from openpilot.tools.sim.nap_onboarding.four import FourWizard
+      from openpilot.selfdrive.ui.nap_onboarding.four import FourWizard
       gui_app.push_widget(FourWizard())
     for _ in gui_app.render():
       pass

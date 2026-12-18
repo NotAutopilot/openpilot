@@ -19,7 +19,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 
 from openpilot.selfdrive.car.car_events import CarEvents
-from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT, preap_controls_allowed
+from openpilot.selfdrive.car.preap_enable import PREAP_FINGERPRINT, training_enabled
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
@@ -773,7 +773,7 @@ class SelfdriveD:
     """Wait for card to publish the requested mode. A toggle alone never grants controls."""
     if self.CP.carFingerprint != PREAP_FINGERPRINT:
       return
-    allowed = preap_controls_allowed(self.CP.carFingerprint, self.params.get_bool("NAPEnabled"))
+    allowed = training_enabled(self.params)
     if allowed == self._nap_controls_flag:
       return
     raw = self.params.get("CarParams")

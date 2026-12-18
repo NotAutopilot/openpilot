@@ -6,6 +6,8 @@ import raylib_nb as rl
 from opendbc.car.tesla.preap.constants import parse_hands_on_level_param
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
+from openpilot.selfdrive.car.preap_enable import training_enabled
+from openpilot.selfdrive.ui.nap_onboarding.device import can_open_training, open_training
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS, BRAKE_FACTOR_PRESETS, CALIBRATE_PEDAL_INSTRUCTIONS,
   DEFAULTS, FLASH_EPAS_INSTRUCTIONS, HANDS_ON_LEVELS, PEDAL_CAN_BUS_VALUES,
@@ -112,11 +114,10 @@ class NAPLayout(Widget):
     self._enable_item = toggle_item_sp(
       tr("Enable NAP"),
       tr("Opens training. Pre-AP cannot brake. NAP stays off until you accept."),
-      initial_state=self._params.get_bool(NAPParamKeys.ENABLED),
+      initial_state=training_enabled(self._params),
       callback=self._on_enable_nap,
-      enabled=ui_state.is_offroad,
+      enabled=can_open_training,
     )
-    self._toggle_map[NAPParamKeys.ENABLED] = self._enable_item
     self._main_items.append(self._enable_item)
 
     self._main_items.append(SectionHeader(tr("Longitudinal Control")))
@@ -368,23 +369,10 @@ class NAPLayout(Widget):
 
   def _on_enable_nap(self, state: bool) -> None:
     if not state:
-      self._params.put_bool(NAPParamKeys.ENABLED, False)
+      self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
       return
     self._enable_item.action_item.set_state(False)
-    if not ui_state.is_offroad():
-      gui_app.push_widget(alert_dialog(tr("Park the car before enabling NAP.")))
-      return
-    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.nap_training import NapTrainingGuide
-    gui_app.push_widget(NapTrainingGuide(self._on_nap_training_accepted, self._on_nap_training_declined))
-
-  def _on_nap_training_accepted(self) -> None:
-    self._params.put_bool(NAPParamKeys.ENABLED, True)
-    self._enable_item.action_item.set_state(True)
-
-  def _on_nap_training_declined(self) -> None:
-    self._params.put_bool(NAPParamKeys.ENABLED, False, block=True)
-    self._enable_item.action_item.set_state(False)
-    self._params.put_bool("DoReboot", True, block=True)
+    open_training(self._refresh_toggles)
 
   def _show_reboot_modal(self):
     def confirm_callback(result: int):
@@ -597,6 +585,7 @@ class NAPLayout(Widget):
     self._refresh_toggles()
 
   def _refresh_toggles(self):
+    self._enable_item.action_item.set_state(training_enabled(self._params))
     for key, item in self._toggle_map.items():
       item.action_item.set_state(self._params.get_bool(key))
     self._pedal_bus_buttons.action_item.set_selected_button(

@@ -259,7 +259,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Pre-AP Tesla (NAP) retained keys. Shared sunnypilot leaves NAPForcePreAP
     // absent/false.
     {"NAPForcePreAP", {PERSISTENT | BACKUP, BOOL}},
-    {"NAPEnabled", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"NAPEnabled", {PERSISTENT, BOOL, "0"}},
+    {"NAPTrainingVersion", {PERSISTENT, STRING}},
     {"NAPPedalEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"NAPPedalCanBus", {PERSISTENT | BACKUP, INT, "2"}},
     {"NAPPedalProfile", {PERSISTENT | BACKUP, INT, "4"}},

@@ -22,6 +22,7 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.car.card import Car, startup_get_car
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
+from openpilot.selfdrive.car.preap_enable import accept_training
 
 # Decimal 551 (0x227). The logged cars send 5 bytes; 4 bytes matches nobody.
 _MATCHING_PREAP = CanData(0x227, b"\x00" * 5, 0)
@@ -80,9 +81,14 @@ def test_published_preap_safety_survives_passive_transitions(monkeypatch, enable
     monkeypatch.setattr(nap_conf, "_params", params)
     for key in ("NAPForcePreAP", "OpenpilotEnabledToggle", "NAPPedalEnabled", "NAPRadarEnabled"):
       params.put_bool(key, True, block=True)
-    params.put_bool("NAPEnabled", enabled_at_boot, block=True)
+    params.put_bool("NAPEnabled", True, block=True)  # Legacy installs have no revision.
+    if enabled_at_boot:
+      accept_training(params)
     ci = _startup(params, monkeypatch, _UNRECOGNIZED)
     daemon = Car(CI=ci, RI=ci.RadarInterface(ci.CP, ci.CP_SP))
+    with CarParams.from_bytes(params.get("CarParams")) as cp:
+      assert cp.passive == (not enabled_at_boot)
+      assert cp.safetyConfigs[0].safetyModel == (CarParams.SafetyModel.teslaPreap if enabled_at_boot else CarParams.SafetyModel.noOutput)
 
     sizes = []
     for enabled in (enabled_at_boot, not enabled_at_boot) * 3:
@@ -110,7 +116,8 @@ def test_pedal_gesture_requires_live_entry_permission_through_second_hold(monkey
     for key in ("NAPForcePreAP", "OpenpilotEnabledToggle", "NAPPedalEnabled", "NAPPedalCalibDone"):
       params.put_bool(key, True, block=True)
     params.put("NAPPedalCalibFactor", 0.95)
-    params.put_bool("NAPEnabled", block != "passive", block=True)
+    if block != "passive":
+      accept_training(params)
     ci = _startup(params, monkeypatch, _UNRECOGNIZED)
     daemon = Car(CI=ci, RI=ci.RadarInterface(ci.CP, ci.CP_SP))
     packer = CANPacker("tesla_preap")
