@@ -11,17 +11,14 @@ from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS,
   COOPERATIVE_STEERING,
   FLASH_EPAS_INSTRUCTIONS,
-  HANDS_ON_LEVELS,
-  HANDS_ON_PAUSE,
   PEDAL_CAN_BUS_VALUES,
   RADAR_OFFSET_MAX,
   RADAR_OFFSET_MIN,
   RESTORE_EPAS_INSTRUCTIONS,
-  clear_conflicting_steering_modes,
   development_settings_available,
   development_settings_enabled,
   pedal_calibration_entry_enabled,
-  set_steering_mode,
+  set_cooperative_steering,
 )
 
 from openpilot.selfdrive.ui.radar.radar_view import RadarMonitorDialog
@@ -31,26 +28,13 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 class DevelopmentSettingsLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
-    hands_on_pause = BigToggle(
-      "hands-on pause", "next drive", ui_state.params.get_bool(HANDS_ON_PAUSE),
-      toggle_callback=lambda checked: hands_on_pause.set_checked(set_steering_mode(HANDS_ON_PAUSE, checked)),
-    )
     cooperative_steering = BigToggle(
       "cooperative steering", "next drive", ui_state.params.get_bool(COOPERATIVE_STEERING),
-      toggle_callback=lambda checked: cooperative_steering.set_checked(set_steering_mode(COOPERATIVE_STEERING, checked)),
-      description="steering assistance yields to light steering input. turn off hands-on pause first.",
+      toggle_callback=lambda checked: cooperative_steering.set_checked(set_cooperative_steering(checked)),
+      description="steering assistance yields to light steering input.",
     )
-    hands_on_pause.set_enabled(lambda: development_settings_enabled() and not ui_state.params.get_bool(COOPERATIVE_STEERING))
-    cooperative_steering.set_enabled(lambda: development_settings_enabled() and not ui_state.params.get_bool(HANDS_ON_PAUSE))
-    hands_on_level = BigMultiValueParamToggle(
-      "hands-on level",
-      "TeslaPreapHandsOnLevel",
-      values=HANDS_ON_LEVELS,
-      labels=[str(level) for level in HANDS_ON_LEVELS],
-      default_value=2,
-    )
-    hands_on_level.set_enabled(lambda: hands_on_pause.enabled and ui_state.params.get_bool(HANDS_ON_PAUSE))
-    self._scroller.add_widgets([hands_on_pause, cooperative_steering, hands_on_level])
+    cooperative_steering.set_enabled(development_settings_enabled)
+    self._scroller.add_widgets([cooperative_steering])
 
   def _update_state(self):
     if self.enabled and not development_settings_enabled():
@@ -63,9 +47,7 @@ def _open_development_settings() -> None:
     return
 
   def confirm() -> None:
-    # The level control can repair a stale value on construction. Only create it after confirmation.
     if development_settings_enabled():
-      clear_conflicting_steering_modes()
       gui_app.push_widget(DevelopmentSettingsLayoutMici())
 
   arrow = gui_app.texture("icons_mici/setup/small_slider/slider_arrow.png", 64, 55)

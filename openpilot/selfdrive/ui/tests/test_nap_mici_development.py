@@ -20,12 +20,10 @@ def mici(monkeypatch):
   monkeypatch.setattr(rl, "get_time", time.monotonic)
   with OpenpilotPrefix():
     params = Params()
-    params.put_bool("TeslaPreapHandsOnPause", False, block=True)
-    params.put("TeslaPreapHandsOnLevel", 1, block=True)
     monkeypatch.setattr(nap.ui_state, "params", params)
     monkeypatch.setattr(nap.ui_state, "started", False)
     monkeypatch.setattr(nap.ui_state, "CP", structs.CarParams(carFingerprint="TESLA_MODEL_S_PREAP"))
-    monkeypatch.setattr(nap.ui_state, "CP_SP", structs.CarParamsSP(madsHandsOnPauseAvailable=True))
+    monkeypatch.setattr(nap.ui_state, "CP_SP", structs.CarParamsSP(madsRequired=True, madsCapabilityContractVersion=1))
     panel = nap.NAPLayoutMici()
     nap.gui_app.push_widget(panel)
     yield nap, panel
@@ -52,108 +50,71 @@ def _finish_dismiss(app, widget):
   pytest.fail("widget did not dismiss")
 
 
-def _assert_level(params, expected):
-  deadline = time.monotonic() + 2
-  while params.get("TeslaPreapHandsOnLevel") != expected and time.monotonic() < deadline:
-    time.sleep(0.01)
-  assert params.get("TeslaPreapHandsOnLevel") == expected
-
-
-@pytest.mark.parametrize("onroad", [True, False], ids=["drive_started", "capability_lost"])
-def test_invalidated_confirmation_leaves_hands_on_untouched(mici, onroad):
+@pytest.mark.parametrize("onroad", [True, False], ids=["drive_started", "contract_lost"])
+def test_invalidated_confirmation_blocks_development_settings(mici, onroad):
   nap, panel = mici
   warning = _open_warning(nap, panel)
   warning._slider._on_confirm()
   if onroad:
     nap.ui_state.started = True
   else:
-    nap.ui_state.CP_SP = structs.CarParamsSP(madsHandsOnPauseAvailable=False)
+    nap.ui_state.CP_SP = structs.CarParamsSP(madsRequired=True)
   _finish_dismiss(nap.gui_app, warning)
   assert nap.gui_app.get_active_widget() is panel
   entry = panel._scroller.items[-1]
   assert not entry.enabled
   assert entry.is_visible == onroad
-  assert nap.ui_state.params.get("TeslaPreapHandsOnLevel") == 1
-  assert not nap.ui_state.params.get_bool("TeslaPreapHandsOnPause")
+  assert not nap.ui_state.params.get_bool("TeslaPreapCooperativeSteering")
 
 
-def test_development_requires_confirmation_then_cycles_only_supported_levels(mici):
+def test_cooperative_steering_requires_confirmation_and_defaults_off(mici):
   nap, panel = mici
   params = nap.ui_state.params
-  assert not any(item.text.startswith(("hands-on", "cooperative")) for item in panel._scroller.items)
+  assert not any(item.text == "cooperative steering" for item in panel._scroller.items)
   warning = _open_warning(nap, panel)
   warning.dismiss()
   _finish_dismiss(nap.gui_app, warning)
   assert nap.gui_app.get_active_widget() is panel
-  assert params.get("TeslaPreapHandsOnLevel") == 1
 
   warning = _open_warning(nap, panel)
   warning._slider._on_confirm()
   _finish_dismiss(nap.gui_app, warning)
   settings = nap.gui_app.get_active_widget()
-  pause, coop, level = settings._scroller.items
-  assert pause.enabled and coop.enabled and not level.enabled
+  coop, = settings._scroller.items
+  assert coop.text == "cooperative steering" and coop.enabled
+  assert not coop._checked
   assert params.get("TeslaPreapCooperativeSteering", return_default=True) is False
-  assert level.value == "2"
-  _assert_level(params, 2)
-  pause._handle_mouse_release(rl.Vector2(50, 50))
-  assert params.get_bool("TeslaPreapHandsOnPause") and level.enabled and not coop.enabled
-  for expected in (3, 2):
-    level._handle_mouse_release(rl.Vector2(50, 50))
-    assert level.value == str(expected)
-    _assert_level(params, expected)
+  pos = rl.Vector2(50, 50)
+  coop._handle_mouse_release(pos)
+  assert coop._checked and params.get_bool("TeslaPreapCooperativeSteering")
+  assert not params.get_bool("TeslaCoopSteering")
+  coop._handle_mouse_release(pos)
+  assert not coop._checked and not params.get_bool("TeslaPreapCooperativeSteering")
 
   nap.ui_state.CP_SP = None
-  assert not pause.enabled and not coop.enabled and not level.enabled
+  assert not coop.enabled
+  coop._handle_mouse_release(pos)
+  assert not coop._checked and not params.get_bool("TeslaPreapCooperativeSteering")
   _finish_dismiss(nap.gui_app, settings)
   assert nap.gui_app.get_active_widget() is panel
 
 
-def test_cooperative_steering_is_exclusive_and_offroad_only(mici):
-  nap, panel = mici
-  params = nap.ui_state.params
-  params.put("TeslaPreapHandsOnLevel", 3, block=True)
-  warning = _open_warning(nap, panel)
-  warning._slider._on_confirm()
-  _finish_dismiss(nap.gui_app, warning)
-  settings = nap.gui_app.get_active_widget()
-  pause, coop, level = settings._scroller.items
-  pos = rl.Vector2(50, 50)
-  coop._handle_mouse_release(pos)
-  assert params.get_bool("TeslaPreapCooperativeSteering")
-  assert not params.get_bool("TeslaCoopSteering")
-  assert not pause.enabled and not level.enabled
-  pause._handle_mouse_release(pos)
-  assert not params.get_bool("TeslaPreapHandsOnPause")
-  assert params.get("TeslaPreapHandsOnLevel") == 3
-
-  coop._handle_mouse_release(pos)
-  assert not params.get_bool("TeslaPreapCooperativeSteering") and pause.enabled
-  pause._handle_mouse_release(pos)
-  assert level.enabled and not coop.enabled
-  pause._handle_mouse_release(pos)
-  nap.ui_state.started = True
-  assert not coop.enabled
-  coop._handle_mouse_release(pos)
-  assert not params.get_bool("TeslaPreapCooperativeSteering")
-  _finish_dismiss(nap.gui_app, settings)
-  nap.ui_state.started = False
-  nap.ui_state.CP = structs.CarParams(carFingerprint="TESLA_MODEL_3")
-  assert not panel._scroller.items[-1].is_visible
-
-
-def test_conflict_clears_only_after_confirmation(mici):
+def test_saved_cooperative_steering_cannot_change_onroad(mici):
   nap, panel = mici
   params = nap.ui_state.params
   params.put_bool("TeslaPreapCooperativeSteering", True, block=True)
-  params.put_bool("TeslaPreapHandsOnPause", True, block=True)
-  warning = _open_warning(nap, panel)
-  warning.dismiss()
-  _finish_dismiss(nap.gui_app, warning)
-  assert params.get_bool("TeslaPreapCooperativeSteering") and params.get_bool("TeslaPreapHandsOnPause")
   warning = _open_warning(nap, panel)
   warning._slider._on_confirm()
   _finish_dismiss(nap.gui_app, warning)
-  pause, coop, level = nap.gui_app.get_active_widget()._scroller.items
-  assert not params.get_bool("TeslaPreapCooperativeSteering") and not params.get_bool("TeslaPreapHandsOnPause")
-  assert pause.enabled and coop.enabled and not level.enabled
+  settings = nap.gui_app.get_active_widget()
+  coop, = settings._scroller.items
+  assert coop._checked
+  nap.ui_state.started = True
+  assert not coop.enabled
+  coop._handle_mouse_release(rl.Vector2(50, 50))
+  assert coop._checked and params.get_bool("TeslaPreapCooperativeSteering")
+  _finish_dismiss(nap.gui_app, settings)
+  assert nap.gui_app.get_active_widget() is panel
+  nap.ui_state.started = False
+  nap.ui_state.CP = structs.CarParams(carFingerprint="TESLA_MODEL_3")
+  assert not panel._scroller.items[-1].is_visible

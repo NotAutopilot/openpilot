@@ -188,7 +188,7 @@ def test_pedal_gesture_requires_live_entry_permission_through_second_hold(monkey
     assert captured.vCruise == captured.vCruiseCluster == pytest.approx(18.)
 
 
-def test_paused_or_stale_panda_revokes_steer_even_with_active_cruise():
+def test_inhibited_or_stale_panda_revokes_steer_even_with_active_cruise():
   daemon = Car.__new__(Car)
   daemon.initialized_prev = True
   daemon.CI = MagicMock()

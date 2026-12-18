@@ -800,7 +800,7 @@ class SelfdriveD:
       config.safetyModel = published.safetyModel
       config.safetyParam = published.safetyParam
 
-    self.mads.reset_hands_on_pause()
+    self.mads.reset_cooperative_steering()
     if updated.passive:
       self.events.add(EventName.dashcamMode, static=True)
       self.enabled = self.active = False

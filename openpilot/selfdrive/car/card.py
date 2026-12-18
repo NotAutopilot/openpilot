@@ -364,7 +364,7 @@ class Car:
       # using the same pandaStates sample this loop already trusts.
       cc = getattr(self.CI, "CC", None)
       if hasattr(cc, "set_panda_steer_allowed"):
-        # A hands-on pause keeps pedal cruise allowed. It is not a steering grant.
+        # A Panda steering veto takes precedence over cruise authority.
         pandas = self.sm['pandaStates']
         steer_allowed = self.sm.all_checks(['pandaStates']) and bool(pandas) and (
           pandas[0].safetyModel == car.CarParams.SafetyModel.teslaPreap and

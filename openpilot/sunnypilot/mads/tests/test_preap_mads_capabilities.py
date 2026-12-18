@@ -28,7 +28,6 @@ class TestPreAPMadsCapabilities(unittest.TestCase):
     CP_SP.madsMainCruiseInputKind = structs.CarParamsSP.MadsMainCruiseInputKind.momentary
     CP_SP.teslaCoopSteeringAvailable = False
     CP_SP.madsSteeringMode = structs.CarParamsSP.MadsSteeringMode.pause
-    CP_SP.madsHandsOnPauseAvailable = True
 
     params = MagicMock()
     params.get_bool.return_value = False

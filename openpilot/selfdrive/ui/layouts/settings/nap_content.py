@@ -8,7 +8,6 @@ from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from opendbc.car.tesla.preap.sp.platform import is_preap_ui_platform
 
 
-HANDS_ON_PAUSE = "TeslaPreapHandsOnPause"
 COOPERATIVE_STEERING = "TeslaPreapCooperativeSteering"
 
 
@@ -28,15 +27,12 @@ DEFAULTS = {
   NAPParamKeys.BRAKE_FACTOR: 1.0,
   NAPParamKeys.FORCE_PRE_AP: False,
   NAPParamKeys.ENABLED: False,
-  HANDS_ON_PAUSE: False,
   COOPERATIVE_STEERING: False,
-  "TeslaPreapHandsOnLevel": 2,
 }
 
 # Preset values for float/int params exposed as multiple-button selectors.
 BRAKE_FACTOR_PRESETS = [0.5, 1.0, 1.5, 2.0]
 PEDAL_CAN_BUS_VALUES = [0, 2]
-HANDS_ON_LEVELS = [2, 3]
 
 # Radar lateral offset bounds (meters). Added to radar yRel in
 # radar_interface.py. Negative = shift toward left; positive = toward right.
@@ -220,7 +216,9 @@ def find_preset_index(presets: list, value, default: int = 0) -> int:
 
 def development_settings_available() -> bool:
   from openpilot.selfdrive.ui.ui_state import ui_state
-  if ui_state.CP_SP is None or not ui_state.CP_SP.madsHandsOnPauseAvailable:
+  from openpilot.sunnypilot.mads.helpers import is_mads_required
+  cp_sp = ui_state.CP_SP
+  if cp_sp is None or not is_mads_required(cp_sp):
     return False
   bundle = ui_state.params.get("CarPlatformBundle")
   return is_preap_ui_platform(bundle.get("platform", "") if isinstance(bundle, dict) else "", ui_state.CP)
@@ -231,23 +229,12 @@ def development_settings_enabled() -> bool:
   return ui_state.is_offroad() and development_settings_available()
 
 
-def clear_conflicting_steering_modes() -> None:
-  """After the warning, match the boot fallback without choosing a mode for the driver."""
+def set_cooperative_steering(checked: bool) -> bool:
   from openpilot.selfdrive.ui.ui_state import ui_state
   params = ui_state.params
-  if params.get_bool(HANDS_ON_PAUSE) and params.get_bool(COOPERATIVE_STEERING):
-    params.put_bool(COOPERATIVE_STEERING, False, block=True)
-    params.put_bool(HANDS_ON_PAUSE, False, block=True)
-
-
-def set_steering_mode(key: str, checked: bool) -> bool:
-  from openpilot.selfdrive.ui.ui_state import ui_state
-  params = ui_state.params
-  other = HANDS_ON_PAUSE if key == COOPERATIVE_STEERING else COOPERATIVE_STEERING
-  if development_settings_enabled() and not (checked and params.get_bool(other)):
-    # Finish the off write before another tap can enable the other mode.
-    params.put_bool(key, checked, block=True)
-  return params.get_bool(key)
+  if development_settings_enabled():
+    params.put_bool(COOPERATIVE_STEERING, checked, block=True)
+  return params.get_bool(COOPERATIVE_STEERING)
 
 
 def pedal_calibration_entry_block_reason() -> str | None:

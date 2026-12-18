@@ -43,7 +43,6 @@ class MadsCapabilities:
   tesla_coop_steering_available: bool
   unified_engagement_mode: bool
   steering_mode: int
-  hands_on_pause_available: bool
   no_main_cruise: bool
 
 
@@ -127,7 +126,6 @@ def resolve_mads_capabilities(CP: structs.CarParams, CP_SP: structs.CarParamsSP,
       tesla_coop_steering_available=bool(CP_SP.teslaCoopSteeringAvailable),
       unified_engagement_mode=uem,
       steering_mode=STEERING_MODE_TO_INT.get(CP_SP.madsSteeringMode, MadsSteeringModeOnBrake.REMAIN_ACTIVE),
-      hands_on_pause_available=bool(CP_SP.madsHandsOnPauseAvailable),
       no_main_cruise=kind in (MadsMainCruiseInputKind.none, MadsMainCruiseInputKind.momentary),
     )
 
@@ -145,7 +143,6 @@ def resolve_mads_capabilities(CP: structs.CarParams, CP_SP: structs.CarParamsSP,
     tesla_coop_steering_available=CP.brand == "tesla",
     unified_engagement_mode=uem,
     steering_mode=steering,
-    hands_on_pause_available=False,
     no_main_cruise=kind in (MadsMainCruiseInputKind.none, MadsMainCruiseInputKind.momentary),
   )
 

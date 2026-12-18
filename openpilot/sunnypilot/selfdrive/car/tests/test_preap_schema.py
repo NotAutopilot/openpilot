@@ -60,7 +60,7 @@ class TestPreAPSchemaContract(unittest.TestCase):
     self.assertEqual(cp["madsUnifiedEngagementMode"], 11)
     self.assertEqual(cp["madsSteeringMode"], 12)
     self.assertEqual(cp["madsCapabilityContractVersion"], 13)
-    self.assertEqual(cp["madsHandsOnPauseAvailable"], 14)
+    self.assertEqual(cp["madsHandsOnPauseAvailableDEPRECATED"], 14)
     self.assertEqual(cp["preapLateralEngagementMode"], 15)
     self.assertEqual(cp["radarOffset"], 16)
 

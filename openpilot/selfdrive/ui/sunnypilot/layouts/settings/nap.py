@@ -3,15 +3,14 @@ from collections.abc import Callable
 
 import raylib_nb as rl
 
-from opendbc.car.tesla.preap.constants import parse_hands_on_level_param
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.layouts.settings.nap_content import (
   BACKUP_EPAS_INSTRUCTIONS, BRAKE_FACTOR_PRESETS, CALIBRATE_PEDAL_INSTRUCTIONS,
-  COOPERATIVE_STEERING, DEFAULTS, FLASH_EPAS_INSTRUCTIONS, HANDS_ON_LEVELS, HANDS_ON_PAUSE, PEDAL_CAN_BUS_VALUES,
+  COOPERATIVE_STEERING, DEFAULTS, FLASH_EPAS_INSTRUCTIONS, PEDAL_CAN_BUS_VALUES,
   RADAR_OFFSET_MAX, RADAR_OFFSET_MIN, RESTORE_EPAS_INSTRUCTIONS,
-  acknowledgments_html, clear_conflicting_steering_modes, development_settings_available, development_settings_enabled,
-  find_preset_index, pedal_calibration_entry_block_reason, pedal_calibration_entry_enabled, set_steering_mode,
+  acknowledgments_html, development_settings_available, development_settings_enabled,
+  find_preset_index, pedal_calibration_entry_block_reason, pedal_calibration_entry_enabled, set_cooperative_steering,
 )
 from openpilot.selfdrive.ui.radar.radar_view import RadarMonitorDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -224,28 +223,13 @@ class NAPLayout(Widget):
     )
     development.set_visible(development_settings_available)
     self._main_items.append(development)
-    self._hands_on_pause = toggle_item_sp(
-      tr("Hands-On Pause"),
-      tr("Taking over pauses steering but keeps active cruise on. Steering can resume one second after release. Applies next drive."),
-      enabled=lambda: development_settings_enabled() and not self._cooperative_steering.action_item.get_state(),
-      callback=lambda checked: self._hands_on_pause.action_item.set_state(set_steering_mode(HANDS_ON_PAUSE, checked)),
-    )
     self._cooperative_steering = toggle_item_sp(
       tr("Cooperative Steering"),
-      tr("Steering assistance yields to light steering input. Turn off Hands-On Pause first. Applies next drive."),
-      enabled=lambda: development_settings_enabled() and not self._hands_on_pause.action_item.get_state(),
-      callback=lambda checked: self._cooperative_steering.action_item.set_state(set_steering_mode(COOPERATIVE_STEERING, checked)),
+      tr("Steering assistance yields to light steering input. Applies next drive."),
+      enabled=development_settings_enabled,
+      callback=lambda checked: self._cooperative_steering.action_item.set_state(set_cooperative_steering(checked)),
     )
-    self._hands_on_level = multiple_button_item_sp(
-      title=tr("Hands-On Level"),
-      description=tr("Select the EPAS level for Hands-On Pause. This does not change Cooperative Steering. Applies next drive."),
-      buttons=[str(level) for level in HANDS_ON_LEVELS], inline=True, button_width=160,
-      callback=self._on_hands_on_level,
-    )
-    self._hands_on_level.action_item.set_enabled(
-      lambda: self._hands_on_pause.action_item.enabled and self._hands_on_pause.action_item.get_state(),
-    )
-    self._development_items = [SectionHeader(tr("Development Settings")), self._hands_on_pause, self._cooperative_steering, self._hands_on_level]
+    self._development_items = [SectionHeader(tr("Development Settings")), self._cooperative_steering]
 
   def _open_development(self):
     if not development_settings_enabled():
@@ -254,11 +238,7 @@ class NAPLayout(Widget):
     def on_confirm(result: DialogResult):
       if result != DialogResult.CONFIRM or not development_settings_enabled():
         return
-      clear_conflicting_steering_modes()
-      self._hands_on_pause.action_item.set_state(self._params.get_bool(HANDS_ON_PAUSE))
       self._cooperative_steering.action_item.set_state(self._params.get_bool(COOPERATIVE_STEERING))
-      level = parse_hands_on_level_param(self._params.get("TeslaPreapHandsOnLevel"))
-      self._hands_on_level.action_item.set_selected_button(HANDS_ON_LEVELS.index(level))
       self._page = "development"
       self._development_scroller.show_event()
 
@@ -266,10 +246,6 @@ class NAPLayout(Widget):
       tr("For development only. These experimental features are not for use on public roads."),
       tr("Continue"), callback=on_confirm,
     ))
-
-  def _on_hands_on_level(self, index: int):
-    if self._page == "development" and self._hands_on_level.action_item.enabled:
-      self._params.put("TeslaPreapHandsOnLevel", HANDS_ON_LEVELS[index])
 
   def _build_radar_items(self):
     self._radar_items.append(SectionHeader(tr("Radar")))
