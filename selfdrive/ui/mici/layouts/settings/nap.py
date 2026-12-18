@@ -25,6 +25,32 @@ from openpilot.selfdrive.ui.layouts.settings.nap_content import (
 )
 from openpilot.selfdrive.ui.ui_state import ui_state
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys
+from openpilot.selfdrive.nap.settings_backup import save_settings_backup
+
+
+def _save_backup_after_write() -> None:
+  """Mirror settings shortly after a widget writes its param.
+
+  The mici param widgets call their toggle/select callbacks BEFORE writing the
+  new value, so the snapshot is taken on the next UI frame, after the write.
+  (manager also re-mirrors on every onroad -> offroad transition.)
+  """
+  gui_app.add_nav_stack_tick(_save_backup_now)
+
+
+def _save_backup_now() -> None:
+  gui_app.remove_nav_stack_tick(_save_backup_now)
+  save_settings_backup(Params())
+
+
+def _chain(callback):
+  def wrapped(*args, **kwargs):
+    try:
+      if callback is not None:
+        callback(*args, **kwargs)
+    finally:
+      _save_backup_after_write()
+  return wrapped
 
 
 def _reboot_dialog() -> None:
@@ -64,10 +90,11 @@ class NAPLayoutMici(NavScroller):
 
     # ── Longitudinal control ─────────────────────────
     pedal_enabled = BigParamControl("pedal interceptor", NAPParamKeys.PEDAL_ENABLED,
-                                     toggle_callback=_reboot_on_toggle)
+                                     toggle_callback=_chain(_reboot_on_toggle))
     pedal_enabled.set_enabled(ui_state.is_offroad)
 
-    adaptive_accel = BigParamControl("adaptive accel limits", NAPParamKeys.ADAPTIVE_ACCEL)
+    adaptive_accel = BigParamControl("adaptive accel limits", NAPParamKeys.ADAPTIVE_ACCEL,
+                                    toggle_callback=_save_backup_after_write)
 
     # ── Pedal hardware ───────────────────────────────
     # default_value=2 matches NAPPedalCanBus declared default in params_keys.h
@@ -80,7 +107,8 @@ class NAPLayoutMici(NavScroller):
       values=PEDAL_CAN_BUS_VALUES,
       labels=["bus 0", "bus 2"],
       default_value=2,
-      toggle_callback=_reboot_on_toggle,
+      toggle_callback=_chain(_reboot_on_toggle),
+      select_callback=_save_backup_after_write,
     )
     pedal_can_bus.set_enabled(ui_state.is_offroad)
 
@@ -104,12 +132,12 @@ class NAPLayoutMici(NavScroller):
 
     # ── Radar ────────────────────────────────────────
     radar_enabled = BigParamControl("radar enabled", NAPParamKeys.RADAR_ENABLED,
-                                    toggle_callback=_reboot_on_toggle)
+                                    toggle_callback=_chain(_reboot_on_toggle))
     radar_enabled.set_enabled(ui_state.is_offroad)
 
     radar_behind_nosecone = BigParamControl(
       "radar behind nosecone", NAPParamKeys.RADAR_BEHIND_NOSECONE,
-      toggle_callback=_reboot_on_toggle,
+      toggle_callback=_chain(_reboot_on_toggle),
     )
     radar_behind_nosecone.set_enabled(ui_state.is_offroad)
 
@@ -131,7 +159,8 @@ class NAPLayoutMici(NavScroller):
     test_radar_btn.set_enabled(ui_state.is_offroad)
 
     # ── iBooster (locked off) ────────────────────────
-    ibooster_enabled = BigParamControl("ibooster enabled", NAPParamKeys.IBOOSTER_ENABLED)
+    ibooster_enabled = BigParamControl("ibooster enabled", NAPParamKeys.IBOOSTER_ENABLED,
+                                      toggle_callback=_save_backup_after_write)
     ibooster_enabled.set_enabled(False)
 
     # ── Advanced (locked on) ─────────────────────────
@@ -207,6 +236,7 @@ class NAPLayoutMici(NavScroller):
         # doesn't crash on a corrupt write.
         return
       btn.set_value(self._radar_offset_label())
+      save_settings_backup(self._params)
 
     gui_app.push_widget(BigInputDialog(
       f"radar offset (m, {RADAR_OFFSET_MIN} to {RADAR_OFFSET_MAX})",

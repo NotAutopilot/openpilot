@@ -24,6 +24,10 @@ from openpilot.selfdrive.ui.layouts.settings.nap_content import (
 )
 from opendbc.car.tesla.preap.nap_params import NAPParamKeys, DEFAULTS
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.nap.settings_backup import (
+  reset_feature_settings_to_defaults,
+  save_settings_backup,
+)
 
 
 class SectionHeader(Widget):
@@ -280,7 +284,7 @@ class NAPLayout(Widget):
     self._reset_defaults_btn = button_item(
       "Reset to Defaults",
       "Reset",
-      description="Reset all NAP settings to factory defaults. This cannot be undone.",
+      description="Reset NAP driving settings to factory defaults. Pedal, radar and other car hardware setup is kept.",
       callback=self._on_reset_defaults,
     )
     self._reset_defaults_btn.action_item.set_enabled(ui_state.is_offroad)
@@ -299,6 +303,7 @@ class NAPLayout(Widget):
 
     def on_toggle(state, k=param_key):
       self._params.put_bool(k, state)
+      save_settings_backup(self._params)
       if needs_reboot:
         self._show_reboot_modal()
 
@@ -316,13 +321,16 @@ class NAPLayout(Widget):
 
   def _on_follow_distance(self, index: int):
     self._params.put(NAPParamKeys.FOLLOW_DISTANCE, index + 1)
+    save_settings_backup(self._params)
 
   def _on_pedal_can_bus(self, index: int):
     self._params.put(NAPParamKeys.PEDAL_CAN_BUS, PEDAL_CAN_BUS_VALUES[index])
+    save_settings_backup(self._params)
     self._show_reboot_modal()
 
   def _on_brake_factor(self, index: int):
     self._params.put(NAPParamKeys.BRAKE_FACTOR, BRAKE_FACTOR_PRESETS[index])
+    save_settings_backup(self._params)
 
   def _get_radar_offset(self) -> float:
     raw = self._params.get(NAPParamKeys.RADAR_OFFSET, return_default=True)
@@ -359,7 +367,8 @@ class NAPLayout(Widget):
     try:
       self._params.put(NAPParamKeys.RADAR_OFFSET, value)
     except Exception:
-      pass
+      return
+    save_settings_backup(self._params)
 
   # ── Script runner ──
 
@@ -436,6 +445,7 @@ class NAPLayout(Widget):
       if result == DialogResult.CONFIRM:
         self._params.put_bool(NAPParamKeys.PEDAL_ENABLED, False)
         self._params.put_bool(NAPParamKeys.PEDAL_CALIB_DONE, False)
+        save_settings_backup(self._params)
         self._refresh_toggles()
 
     content = (
@@ -454,23 +464,21 @@ class NAPLayout(Widget):
 
     content = (
       "<h1>Reset to Defaults</h1><br>"
-      + "<p>This will reset all NAP settings to their factory default values. "
+      + "<p>This will reset NAP driving settings to their factory default values. "
+      + "Pedal calibration, radar setup and other car hardware settings are kept. "
       + "This action cannot be undone.</p>"
     )
     dlg = ConfirmDialog(content, "Reset All", rich=True, callback=confirm_callback)
     gui_app.push_widget(dlg)
 
   def _reset_all_to_defaults(self):
-    """Write default value for each NAP param."""
-    for key, default in DEFAULTS.items():
-      if isinstance(default, bool):
-        self._params.put_bool(key, default)
-      elif isinstance(default, (int, float)):
-        self._params.put(key, default)
-    # Force Pre-AP is locked on in the panel but DEFAULTS keeps it off
-    # for non-UI consumers. Re-apply the lock after the wholesale loop
-    # so reset doesn't silently flip the invariant.
-    self._params.put_bool(NAPParamKeys.FORCE_PRE_AP, True)
+    """Reset NAP feature settings to defaults; keep shared car-hardware setup.
+
+    Pedal calibration/bus/profile, radar setup, iBooster and Force Pre-AP are
+    preserved so a reset does not force recalibration. The settings backup is
+    rewritten afterwards so the reset values survive the next boot.
+    """
+    reset_feature_settings_to_defaults(self._params, DEFAULTS)
 
   # ── Render / lifecycle ──
 

@@ -20,6 +20,7 @@ from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_I
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.system.version import get_build_metadata, terms_version, training_version
 from openpilot.system.hardware.hw import Paths
+from openpilot.selfdrive.nap.settings_backup import restore_settings_backup, save_settings_backup
 
 
 def manager_init() -> None:
@@ -38,11 +39,23 @@ def manager_init() -> None:
   if params.get_bool("RecordFrontLock"):
     params.put_bool("RecordFront", True)
 
+  # Fork-safe settings: restore missing shared car-hardware keys (pedal, radar,
+  # iBooster, Pre-AP) from /data/media/0/car_hardware_backup.json and missing
+  # NAP feature keys from /data/media/0/<FORK_ID>/settings_backup.json, e.g.
+  # after a fork switch or reinstall cleared /data/params. Must run before
+  # defaults are filled in, and never overwrites values still in /data/params.
+  restore_settings_backup(params)
+
   # set unset params to their default value
   for k in params.all_keys():
     default_value = params.get_default_value(k)
     if default_value is not None and params.get(k) is None:
       params.put(k, default_value)
+
+  # Mirror current settings to /data/media/0/car_hardware_backup.json and
+  # /data/media/0/<FORK_ID>/settings_backup.json (creates them on first boot;
+  # skips files that are unchanged). Live values win and update the backups.
+  save_settings_backup(params)
 
   # Create folders needed for msgq
   try:
@@ -142,6 +155,8 @@ def manager_thread() -> None:
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
     elif not started and started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
+      # Catch settings written outside the settings UI (e.g. pedal calibration script).
+      save_settings_backup(params)
 
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'] if ps.pandaType != log.PandaState.PandaType.unknown)
     if ignition and not ignition_prev:
