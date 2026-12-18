@@ -41,11 +41,11 @@ except Exception:  # logging must never stop settings backup from working
   cloudlog = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Fork identity. A downstream fork changes ONLY this value (lowercase letters,
-# digits, '-' or '_'), which moves its feature backup to
-# /data/media/0/<FORK_ID>/settings_backup.json, and lists its own namespaced
-# feature keys in FORK_FEATURE_KEYS below. The shared hardware file is the same
-# for every fork.
+# Fork identity. A downstream fork changes ONLY these two lines:
+#   FORK_ID         lowercase letters, digits, '-' or '_'; its feature backup is
+#                   /data/media/0/<FORK_ID>/settings_backup.json
+#   FORK_KEY_PREFIX prefix of its own persistent feature keys (e.g. "EV")
+# The shared hardware file is the same for every fork.
 # ---------------------------------------------------------------------------
 FORK_ID = "nap"
 
@@ -63,68 +63,34 @@ LOCK_TIMEOUT_S = 2.0
 _DATA_ROOT_ENV = "NAP_FORK_DATA_ROOT"
 
 _FORK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-# A downstream fork's extra hardware key: a NAP* name of reasonable length.
-_HW_KEY_RE = re.compile(r"^NAP[A-Za-z0-9_]{1,60}$")
 
-# Shared car-hardware keys. Every NAP-based fork keeps these on the standard
-# NAP* names so pedal / radar / iBooster / Pre-AP setup carries across forks.
-SHARED_HARDWARE_NAP_KEYS: tuple[str, ...] = (
-  # Comma Pedal
-  "NAPPedalEnabled",
-  "NAPPedalCanBus",
-  "NAPPedalProfile",
-  "NAPPedalCalibDone",
-  "NAPPedalCalibFactor",
-  "NAPPedalCalibMax",
-  "NAPPedalCalibMin",
-  "NAPPedalCalibZero",
-  # Radar (incl. nosecone mounting and lateral offset)
-  "NAPRadarEnabled",
-  "NAPRadarBehindNosecone",
-  "NAPRadarOffset",
-  # iBooster / braking
-  "NAPiBoosterEnabled",
-  "NAPBrakeFactor",
-  # Vehicle identification
-  "NAPForcePreAP",
+# Fork key prefix. A downstream fork sets FORK_ID and FORK_KEY_PREFIX only,
+# e.g. FORK_ID = "ev", FORK_KEY_PREFIX = "EV".
+FORK_KEY_PREFIX = "NAP"
+
+# Shared car-hardware keys: registered PERSISTENT keys starting with one of these
+# prefixes. Every NAP-based fork keeps them on the standard NAP* names so pedal /
+# radar / camera / iBooster / EPAS / HUD setup carries across forks. NAPHW* is the
+# catch-all prefix for any future shared hardware.
+SHARED_HARDWARE_PREFIXES: tuple[str, ...] = (
+  "NAPPedal", "NAPRadar", "NAPiBooster", "NAPCamera", "NAPEPAS", "NAPHUD", "NAPHW",
 )
 
-# This fork's feature / driving / UI settings. Upstream NAP keeps them on NAP*
-# names; a downstream fork lists its own (namespaced) feature keys here instead.
-FORK_FEATURE_KEYS: tuple[str, ...] = (
-  "NAPAdaptiveAccel",
-  "NAPFollowDistance",
-)
+# Shared hardware keys whose names do not use a hardware prefix.
+LEGACY_SHARED_HARDWARE_KEYS: tuple[str, ...] = ("NAPBrakeFactor", "NAPForcePreAP")
 
-# Extra shared hardware keys added by a downstream fork (for example EPAS, radar
-# VIN or HUD keys). Upstream NAP leaves this empty: it never restores or changes
-# such keys, but always keeps them in car_hardware_backup.json for the fork that
-# owns them. A downstream fork lists its extra hardware keys here to restore them.
+# Optional overrides (empty by default). Extra keys are still only used when they
+# are registered and PERSISTENT.
 EXTRA_SHARED_HARDWARE_KEYS: tuple[str, ...] = ()
+EXTRA_FORK_FEATURE_KEYS: tuple[str, ...] = ()
+EXCLUDED_KEYS: tuple[str, ...] = ()
 
-# Runtime-only NAP keys that must never be backed up or restored
-# (NAPScriptRunning is CLEAR_ON_MANAGER_START and only set while a NAP script runs).
-TRANSIENT_NAP_KEYS: frozenset[str] = frozenset({
-  "NAPScriptRunning",
-})
-
-ALL_BACKED_UP_KEYS: tuple[str, ...] = SHARED_HARDWARE_NAP_KEYS + FORK_FEATURE_KEYS
-
-# Declared types, matching common/params_keys.h.
-_BOOL_KEYS = frozenset({
-  "NAPPedalEnabled", "NAPPedalCalibDone",
-  "NAPRadarEnabled", "NAPRadarBehindNosecone",
-  "NAPiBoosterEnabled", "NAPForcePreAP",
-  "NAPAdaptiveAccel",
-})
-_INT_KEYS = frozenset({
-  "NAPPedalCanBus", "NAPPedalProfile",
-  "NAPFollowDistance",
-})
-_FLOAT_KEYS = frozenset({
-  "NAPPedalCalibFactor", "NAPPedalCalibMax", "NAPPedalCalibMin", "NAPPedalCalibZero",
-  "NAPRadarOffset", "NAPBrakeFactor",
-})
+# Declared params: common/params_keys.h ships with the source tree on the device.
+_PARAMS_KEYS_H = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "common", "params_keys.h")
+_DECL_RE = re.compile(r'\{\s*"([A-Za-z0-9_]+)"\s*,\s*\{\s*([^,}]+?)\s*,\s*([A-Z]+)')
+_RUNTIME_TYPES = {0: "str", 1: "bool", 2: "int", 3: "float", 4: "time", 5: "json", 6: "bytes"}
+_HEADER_TYPES = {"STRING": "str", "BOOL": "bool", "INT": "int", "FLOAT": "float",
+                 "TIME": "time", "JSON": "json", "BYTES": "bytes"}
 
 _TRUE_STRINGS = frozenset({"1", "true"})
 _FALSE_STRINGS = frozenset({"0", "false"})
@@ -189,21 +155,84 @@ def hardware_backup_path() -> str:
 # Value validation
 # ---------------------------------------------------------------------------
 
+# key -> (persistent, type). Rebuilt when the params header changes or the set of
+# registered runtime keys changes.
+_registry_cache: dict[str, Any] = {"sig": None, "keys": {}}
+
+
+def _header_declarations() -> tuple[dict[str, tuple[bool, str]], tuple | None]:
+  try:
+    st = os.stat(_PARAMS_KEYS_H)
+    with open(_PARAMS_KEYS_H, encoding="utf-8", errors="replace") as f:
+      text = f.read()
+  except OSError:
+    return {}, None
+  decls = {}
+  for m in _DECL_RE.finditer(text):
+    decls[m.group(1)] = ("PERSISTENT" in m.group(2), _HEADER_TYPES.get(m.group(3), "str"))
+  return decls, (st.st_mtime_ns, st.st_size)
+
+
+def _registry(params) -> dict[str, tuple[bool, str]]:
+  """Declared keys with persistence and type.
+
+  Types come from the runtime Params (get_type) when available. Persistence flags
+  are not exposed by the Python Params API on this version, so they come from
+  common/params_keys.h, which is the same table the binary was built from. Only
+  keys the runtime Params reports through all_keys() are used when available.
+  """
+  decls, sig = _header_declarations()
+  runtime_keys = None
+  try:
+    runtime_keys = {k.decode() if isinstance(k, bytes) else str(k) for k in params.all_keys()}
+  except Exception:
+    runtime_keys = None
+  cache_sig = (sig, frozenset(runtime_keys) if runtime_keys is not None else None)
+  if _registry_cache["sig"] == cache_sig and sig is not None:
+    reg = dict(_registry_cache["keys"])
+  else:
+    reg = dict(decls)
+    if runtime_keys is not None:
+      reg = {k: v for k, v in reg.items() if k in runtime_keys}
+    _registry_cache["sig"] = cache_sig
+    _registry_cache["keys"] = dict(reg)
+  get_type = getattr(params, "get_type", None)
+  if callable(get_type):
+    for key in list(reg):
+      try:
+        t = _RUNTIME_TYPES.get(int(get_type(key)))
+      except Exception:
+        t = None
+      if t is not None:
+        reg[key] = (reg[key][0], t)
+  _registry_cache["keys"] = dict(reg)
+  return reg
+
+
+def _classify(params) -> tuple[tuple[str, ...], tuple[str, ...]]:
+  """Return (shared hardware keys, fork feature keys) discovered from declared params."""
+  reg = _registry(params)
+  prefixes = tuple(p for p in SHARED_HARDWARE_PREFIXES if isinstance(p, str) and p)
+  legacy = set(LEGACY_SHARED_HARDWARE_KEYS) | set(EXTRA_SHARED_HARDWARE_KEYS)
+  excluded = set(EXCLUDED_KEYS)
+  shared, feature = [], []
+  for key in sorted(reg):
+    persistent = reg[key][0]
+    if not persistent:
+      continue  # transient keys (e.g. CLEAR_ON_MANAGER_START) are never backed up
+    if key.startswith(prefixes) or key in legacy:
+      shared.append(key)  # hardware wins over the fork prefix
+    elif key in excluded:
+      continue
+    elif (isinstance(FORK_KEY_PREFIX, str) and FORK_KEY_PREFIX and key.startswith(FORK_KEY_PREFIX)) \
+            or key in EXTRA_FORK_FEATURE_KEYS:
+      feature.append(key)
+  return tuple(shared), tuple(feature)
+
+
 def _key_type(key: str) -> str | None:
-  if key in _BOOL_KEYS:
-    return "bool"
-  if key in _INT_KEYS:
-    return "int"
-  if key in _FLOAT_KEYS:
-    return "float"
-  return None
-
-
-def _hardware_keys() -> tuple[str, ...]:
-  extra = tuple(k for k in EXTRA_SHARED_HARDWARE_KEYS
-                if isinstance(k, str) and _HW_KEY_RE.match(k) and k not in SHARED_HARDWARE_NAP_KEYS
-                and k not in FORK_FEATURE_KEYS and k not in TRANSIENT_NAP_KEYS)
-  return SHARED_HARDWARE_NAP_KEYS + extra
+  t = _registry_cache["keys"].get(key)
+  return t[1] if t is not None else None
 
 
 def _normalize(key: str, value: Any) -> Any:
@@ -216,7 +245,8 @@ def _normalize(key: str, value: Any) -> Any:
   """
   if value is None:
     return INVALID
-  if _key_type(key) is not None and isinstance(value, (dict, list, tuple, set)):
+  kind0 = _key_type(key)
+  if kind0 is not None and kind0 != "json" and isinstance(value, (dict, list, tuple, set)):
     return INVALID
   if isinstance(value, bytes):
     try:
@@ -224,7 +254,7 @@ def _normalize(key: str, value: Any) -> Any:
     except UnicodeDecodeError:
       return INVALID
   kind = _key_type(key)
-  if kind is None:
+  if kind in (None, "json"):
     # Downstream fork key: keep its JSON type as-is.
     if isinstance(value, bool):
       return value
@@ -234,8 +264,10 @@ def _normalize(key: str, value: Any) -> Any:
       return value if math.isfinite(value) else INVALID
     if isinstance(value, str):
       return value
-    if isinstance(value, (dict, list)):
-      return value  # JSON-typed param
+    if isinstance(value, (dict, list)) and kind == "json":
+      return value
+    if kind == "json" and isinstance(value, str):
+      return value
     return INVALID
   try:
     if kind == "bool":
@@ -276,6 +308,9 @@ def _normalize(key: str, value: Any) -> Any:
         return INVALID
       f = float(value.strip()) if isinstance(value, str) else float(value)
       return f if math.isfinite(f) else INVALID
+    if kind in ("str", "bytes"):
+      # BYTES params are kept only when they are valid UTF-8 text.
+      return value if isinstance(value, str) else INVALID
   except (TypeError, ValueError, OverflowError):
     return INVALID
   return INVALID
@@ -293,6 +328,8 @@ def _read_live(params, key: str) -> Any:
 
 
 def _write_param(params, key: str, value: Any) -> None:
+  if _key_type(key) == "bytes" and isinstance(value, str):
+    value = value.encode("utf-8")
   if _key_type(key) == "bool" or isinstance(value, bool):
     params.put_bool(key, value)
   else:
@@ -482,12 +519,13 @@ def save_settings_backup(params, *, hardware: bool = True) -> bool:
   try:
     with _save_lock:
       if hardware:
-        hw_keys = _hardware_keys()
+        hw_keys, feature_keys = _classify(params)
         live = _snapshot(params, hw_keys)
         wrote |= _merge_write(hardware_backup_path(), live, set(hw_keys), {"version": BACKUP_VERSION})
       if _valid_fork_id(FORK_ID) is not None:
-        live = _snapshot(params, FORK_FEATURE_KEYS)
-        wrote |= _merge_write(backup_path(), live, set(FORK_FEATURE_KEYS),
+        _, feature_keys = _classify(params)
+        live = _snapshot(params, feature_keys)
+        wrote |= _merge_write(backup_path(), live, set(feature_keys),
                               {"version": BACKUP_VERSION, "fork_id": FORK_ID})
   except Exception as e:
     _warn(f"save failed: {type(e).__name__}: {e}")
@@ -535,7 +573,8 @@ def restore_settings_backup(params) -> int:
     hw_path = hardware_backup_path()
     hw_docs = [_read_doc(hw_path), _read_doc(hw_path + BAK_SUFFIX)] + fork_docs
 
-    plan = [(k, hw_docs) for k in _hardware_keys()] + [(k, fork_docs) for k in FORK_FEATURE_KEYS]
+    hw_keys, feature_keys = _classify(params)
+    plan = [(k, hw_docs) for k in hw_keys] + [(k, fork_docs) for k in feature_keys]
     for key, docs in plan:
       try:
         if params.get(key) is not None:
@@ -560,7 +599,7 @@ def restore_settings_backup(params) -> int:
 # ---------------------------------------------------------------------------
 
 def reset_feature_settings_to_defaults(params, defaults: dict[str, Any]) -> list[str]:
-  """Reset-to-Defaults: reset FORK_FEATURE_KEYS, keep SHARED_HARDWARE_NAP_KEYS.
+  """Reset-to-Defaults: reset the discovered fork feature keys, keep shared hardware keys.
 
   Car hardware setup (pedal calibration, pedal bus, radar, iBooster, Pre-AP) is
   left untouched so a reset does not force the owner to recalibrate, and
@@ -573,8 +612,9 @@ def reset_feature_settings_to_defaults(params, defaults: dict[str, Any]) -> list
   if params is None or not isinstance(defaults, dict):
     return reset
   try:
-    shared = set(_hardware_keys())
-    feature = set(FORK_FEATURE_KEYS)
+    hw_keys, feature_keys = _classify(params)
+    shared = set(hw_keys)
+    feature = set(feature_keys)
     for key, default in defaults.items():
       if key in shared or key not in feature:
         continue

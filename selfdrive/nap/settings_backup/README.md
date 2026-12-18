@@ -12,40 +12,68 @@ switches and reinstalls.
 
 | File | Scope | Contents |
 | --- | --- | --- |
-| `/data/media/0/car_hardware_backup.json` | One file for **all** forks on the device | Shared car-hardware keys (`SHARED_HARDWARE_NAP_KEYS`) |
-| `/data/media/0/<FORK_ID>/settings_backup.json` | One folder per fork | That fork's feature settings (`FORK_FEATURE_KEYS`) |
+| `/data/media/0/car_hardware_backup.json` | One file for **all** forks on the device | Shared car-hardware keys |
+| `/data/media/0/<FORK_ID>/settings_backup.json` | One folder per fork | That fork's feature settings |
 
-`FORK_ID` is set at the top of `backup.py` (upstream NAP uses `"nap"`).
-Each file keeps a `.bak` copy of its previous good version.
-
-- `SHARED_HARDWARE_NAP_KEYS` (14): Comma Pedal enable/bus/profile/calibration,
-  radar enable/behind nosecone/lateral offset, iBooster enable, brake factor,
-  Force Pre-AP.
-- `FORK_FEATURE_KEYS` (2): `NAPAdaptiveAccel`, `NAPFollowDistance`.
-- `NAPScriptRunning` is runtime-only and is never backed up.
-
-Both files use the same JSON shape:
+Each file keeps a `.bak` copy of its previous good version. Both files use the
+same JSON shape:
 
 ```json
 {"version": 1, "params": {"NAPPedalCanBus": 2}}
 ```
 
+## Which keys are backed up (prefix auto-detection)
+
+Keys are discovered automatically from the declared params, so no key lists
+need to be maintained. The declared keys and their types come from the runtime
+`Params` (`all_keys()`, `get_type()`). The persistence flags are not exposed
+by the Python `Params` API in this version, so they are read from
+`common/params_keys.h`, the same table the binary is built from. If the runtime
+metadata is unavailable, the header alone is used.
+
+1. **Transient keys are skipped.** Any declared key without the `PERSISTENT`
+   flag (for example `NAPScriptRunning`, which is `CLEAR_ON_MANAGER_START`) is
+   never backed up or restored.
+2. **Shared hardware keys** go to `car_hardware_backup.json`. These are
+   persistent keys that start with one of `SHARED_HARDWARE_PREFIXES`, or are in
+   `LEGACY_SHARED_HARDWARE_KEYS` or `EXTRA_SHARED_HARDWARE_KEYS`:
+   - `NAPPedal*`: Comma Pedal enable, bus, profile and calibration
+   - `NAPRadar*`: radar enable, nosecone mounting, offset, donor VIN
+   - `NAPiBooster*`: iBooster
+   - `NAPCamera*`: future side-left, side-right and rear cameras, whether as
+     separate keys (`NAPCameraSideLeftCalib`, `NAPCameraRearEnable`) or one
+     `NAPCameraConfig` JSON
+   - `NAPEPAS*`, `NAPHUD*`
+   - `NAPHW*`: catch-all prefix for any future shared hardware
+   - legacy names without a hardware prefix: `NAPBrakeFactor`, `NAPForcePreAP`
+3. **Fork feature keys** go to `/data/media/0/<FORK_ID>/settings_backup.json`.
+   These are persistent keys that start with `FORK_KEY_PREFIX` (or are in
+   `EXTRA_FORK_FEATURE_KEYS`), are not shared hardware keys, and are not in
+   `EXCLUDED_KEYS`.
+4. **Hardware wins over the fork prefix.** In upstream NAP,
+   `FORK_KEY_PREFIX = "NAP"`, so `NAPPedal*` and `NAPCamera*` also start with
+   the fork prefix, but they are matched as hardware first and never land in the
+   feature file.
+
+On upstream `nap-release` this resolves to 14 shared hardware keys and 2 NAP
+feature keys (`NAPAdaptiveAccel`, `NAPFollowDistance`).
+
 ## Rules that keep forks compatible
 
 - **Read-merge-write.** Saving the shared hardware file reads it first, updates
   only the hardware keys this fork knows and that are set live, and writes
-  everything else back unchanged. Extra hardware keys written by a newer or
-  downstream fork (for example EPAS, radar VIN or HUD keys) and extra top-level
-  fields are never stripped. The per-fork feature file is merged the same way.
+  everything else back unchanged. Keys written by a newer or downstream fork,
+  and extra top-level fields, are never stripped. The per-fork feature file is
+  merged the same way.
 - **A key that is unset live never deletes its backup.**
 - **Live `/data/params` always wins.** Restore only fills keys that are missing.
   The next save then copies the live values into the backups.
 - If the shared hardware file is missing or corrupt, restore falls back to its
   `.bak`, then to hardware keys in this fork's `settings_backup.json` (the
   earlier single-file layout), then to that file's `.bak`. Feature keys fall
-  back from the fork file to its `.bak`. Each key is resolved on its own, so one
-  bad value never blocks the others.
-- Corrupt, truncated, oversized or wrongly shaped files, bad value types,
+  back from the fork file to its `.bak`. Each key is resolved on its own and
+  checked against its declared type, so one bad value never blocks the others.
+- Corrupt, truncated, oversized or non-regular files, bad value types,
   `NaN`/`Infinity`, and filesystem errors (read-only, permission denied, disk
   full) are logged and skipped. They never stop boot or the Settings UI.
 - Writes are atomic: a unique temp file (pid + thread), `fsync`, `os.replace`,
@@ -62,24 +90,31 @@ Both files use the same JSON shape:
   widgets call their callbacks before writing the param.
 - **Driving -> parked**: manager saves again, which also catches values written
   by scripts such as pedal calibration.
-- **Reset to Defaults (comma 3X)**: resets only `FORK_FEATURE_KEYS`.
-  `SHARED_HARDWARE_NAP_KEYS` and `car_hardware_backup.json` are left untouched,
+- **Reset to Defaults (comma 3X)**: resets only the discovered fork feature
+  keys. Shared hardware keys and `car_hardware_backup.json` are left untouched,
   and the per-fork feature backup is rewritten so the reset sticks after reboot.
 
-## Convention for downstream fork authors
+## Setup for downstream forks: 2 lines
 
-1. **Keep shared car hardware on the standard `NAP*` keys.** Pedal, radar,
-   EPAS, iBooster, Pre-AP, VIN, nosecone and HUD setup stay on the same `NAP*`
-   names in every fork. List any new shared hardware key in
-   `EXTRA_SHARED_HARDWARE_KEYS` so your fork restores it too.
-2. **Namespace fork-specific feature keys.** Give your fork's own feature,
-   driving and UI settings their own prefix (for example `MYFORK*`) instead of
-   reusing or repurposing `NAP*` feature keys, and list them in
-   `FORK_FEATURE_KEYS`.
-3. **Mirror features to your own folder via `FORK_ID`.** Set `FORK_ID` to your
-   fork's short name so your feature backup lives in
-   `/data/media/0/<fork>/settings_backup.json`. Never write another fork's
-   folder, and never remove keys you do not know from
+At the top of `selfdrive/nap/settings_backup/backup.py`, change:
+
+```python
+FORK_ID = "ev"          # feature backup folder: /data/media/0/ev/
+FORK_KEY_PREFIX = "EV"  # your fork's own persistent feature keys
+```
+
+Then follow the convention:
+
+1. **Keep shared car hardware on the standard `NAP*` keys**, using one of the
+   hardware prefixes above (use `NAPHW*` for new hardware that fits no other
+   prefix). Hardware keys outside those prefixes can be listed in
+   `EXTRA_SHARED_HARDWARE_KEYS`.
+2. **Namespace fork-specific feature keys** with your own prefix (for example
+   `EV*`) instead of reusing or repurposing `NAP*` feature keys. Feature keys
+   outside your prefix can be listed in `EXTRA_FORK_FEATURE_KEYS`, and feature
+   keys that should not be backed up can be listed in `EXCLUDED_KEYS`.
+3. **Mirror features to your own folder via `FORK_ID`.** Never write another
+   fork's folder, and never remove keys you do not know from
    `car_hardware_backup.json`.
 
 ## Tests

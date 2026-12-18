@@ -96,14 +96,16 @@ class Device:
   def fork_file(self, fork_id: str) -> Path:
     return self.root / fork_id / "settings_backup.json"
 
-  def use(self, fork_id: str, extra_hw: dict | None = None, features: tuple | None = None):
+  def use(self, fork_id: str, extra_hw: tuple | None = None, prefix: str | None = None, decls: dict | None = None):
+    """Switch the simulated device to a fork: its id, prefix and declared params."""
     self.mp.setattr(bk, "FORK_ID", fork_id)
-    self.mp.setattr(bk, "EXTRA_SHARED_HARDWARE_KEYS", tuple(extra_hw or ()))
-    if features is not None:
-      self.mp.setattr(bk, "FORK_FEATURE_KEYS", tuple(features))
+    self.mp.setattr(bk, "FORK_KEY_PREFIX", prefix or ("NAP" if fork_id == "nap" else fork_id.upper()))
+    if extra_hw is not None:
+      self.mp.setattr(bk, "EXTRA_SHARED_HARDWARE_KEYS", tuple(extra_hw))
+    if decls is not None:
+      install_header(self.mp, decls or {})
 
   def boot(self, fork_id: str = "nap", **kw) -> FakeParams:
-    kw.setdefault("features", ("NAPAdaptiveAccel", "NAPFollowDistance"))
     self.use(fork_id, **kw)
     bk.restore_settings_backup(self.params)
     for k, v in DECLARED_DEFAULTS.items():
@@ -120,8 +122,43 @@ class Device:
     bk.save_settings_backup(self.params)
 
 
-FORK_X_HW = ("NAPExtraHW", "NAPRadarVIN")
-FORK_X_FEATURES = ("FXFeature", "FXOther")
+# Fork X declares one extra hardware key outside the hardware prefixes, one under
+# NAPRadar*, its own FX* features and a transient FX* key.
+FORK_X_HW = ("NAPExtraHW",)
+FORK_X_DECLS = {
+  "NAPExtraHW": (True, "int"),
+  "NAPRadarVIN": (True, "str"),
+  "FXFeature": (True, "int"),
+  "FXOther": (True, "str"),
+  "FXTemp": (False, "bool"),
+}
+
+# Expected upstream classification (asserted against discovery, not used by backup.py).
+UPSTREAM_HW = (
+  "NAPPedalEnabled", "NAPPedalCanBus", "NAPPedalProfile", "NAPPedalCalibDone",
+  "NAPPedalCalibFactor", "NAPPedalCalibMax", "NAPPedalCalibMin", "NAPPedalCalibZero",
+  "NAPRadarEnabled", "NAPRadarBehindNosecone", "NAPRadarOffset",
+  "NAPiBoosterEnabled", "NAPBrakeFactor", "NAPForcePreAP",
+)
+UPSTREAM_FEATURES = ("NAPAdaptiveAccel", "NAPFollowDistance")
+
+
+def _real_header_decls():
+  text = PARAMS_KEYS_H.read_text()
+  out = {}
+  for m in re.finditer(r'\{\s*"([A-Za-z0-9_]+)"\s*,\s*\{\s*([^,}]+?)\s*,\s*([A-Z]+)', text):
+    t = {"STRING": "str", "BOOL": "bool", "INT": "int", "FLOAT": "float", "JSON": "json"}.get(m.group(3), "str")
+    out[m.group(1)] = ("PERSISTENT" in m.group(2), t)
+  return out
+
+
+def install_header(mp, extra: dict) -> None:
+  """Simulate a fork's params_keys.h = upstream declarations + extra keys."""
+  decls = _real_header_decls()
+  decls.update(extra)
+  sig = tuple(sorted((k, v) for k, v in extra.items()))
+  mp.setattr(bk, "_header_declarations", lambda: (dict(decls), sig))
+  bk._registry_cache["sig"] = None
 
 
 def read(path: Path) -> dict:
@@ -137,8 +174,10 @@ def write_doc(path: Path, params, **meta) -> None:
 def dev(tmp_path, monkeypatch):
   monkeypatch.setenv("NAP_FORK_DATA_ROOT", str(tmp_path / "media"))
   monkeypatch.setattr(bk, "FORK_ID", "nap")
+  monkeypatch.setattr(bk, "FORK_KEY_PREFIX", "NAP")
   monkeypatch.setattr(bk, "EXTRA_SHARED_HARDWARE_KEYS", ())
-  monkeypatch.setattr(bk, "FORK_FEATURE_KEYS", ("NAPAdaptiveAccel", "NAPFollowDistance"))
+  monkeypatch.setattr(bk, "EXTRA_FORK_FEATURE_KEYS", ())
+  monkeypatch.setattr(bk, "EXCLUDED_KEYS", ())
   (tmp_path / "media").mkdir()
   return Device(tmp_path / "media", monkeypatch)
 
@@ -156,16 +195,25 @@ def parse_nap_keys_from_header() -> dict[str, tuple[str, str]]:
 def test_key_classification_matches_params_header():
   declared = parse_nap_keys_from_header()
   persistent = {k for k, (flags, _) in declared.items() if "PERSISTENT" in flags}
-  shared, feature = set(bk.SHARED_HARDWARE_NAP_KEYS), set(bk.FORK_FEATURE_KEYS)
+  hw, feat = bk._classify(FakeParams())
+  shared, feature = set(hw), set(feat)
   assert len(shared) == 14 and len(feature) == 2
+  assert shared == set(UPSTREAM_HW) and feature == set(UPSTREAM_FEATURES)
   assert not (shared & feature)
   assert shared | feature == persistent
-  assert set(declared) - persistent == set(bk.TRANSIENT_NAP_KEYS)
+  assert "NAPScriptRunning" in set(declared) - persistent
+  assert "NAPScriptRunning" not in shared | feature
+  # No hardcoded key lists remain in backup.py.
+  src = (REPO_ROOT / "selfdrive" / "nap" / "settings_backup" / "backup.py").read_text()
+  for key in UPSTREAM_HW + UPSTREAM_FEATURES + ("NAPScriptRunning",):
+    if key not in bk.LEGACY_SHARED_HARDWARE_KEYS:
+      assert f'"{key}"' not in src, key
 
 
 def test_key_types_match_params_header():
   types = {k: t for k, (_, t) in parse_nap_keys_from_header().items()}
-  for key in bk.ALL_BACKED_UP_KEYS:
+  bk._classify(FakeParams())
+  for key in UPSTREAM_HW + UPSTREAM_FEATURES:
     assert types[key].lower() == bk._key_type(key), key
 
 
@@ -181,8 +229,8 @@ def test_save_splits_hardware_and_features(dev):
   assert bk.save_settings_backup(dev.params)
   hw = read(dev.hw)["params"]
   feat = read(dev.fork_file("nap"))
-  assert hw == {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}
-  assert feat["params"] == {k: LIVE[k] for k in bk.FORK_FEATURE_KEYS}
+  assert hw == {k: LIVE[k] for k in UPSTREAM_HW}
+  assert feat["params"] == {k: LIVE[k] for k in UPSTREAM_FEATURES}
   assert feat["fork_id"] == "nap"
   # Unchanged second save writes nothing.
   assert bk.save_settings_backup(dev.params) is False
@@ -192,7 +240,7 @@ def test_downstream_fork_isolation(dev):
   dev.params = FakeParams(LIVE)
   bk.save_settings_backup(dev.params)
   nap_before = dev.fork_file("nap").read_text()
-  dev.use("forkx", FORK_X_HW, FORK_X_FEATURES)
+  dev.use("forkx", FORK_X_HW, prefix="FX", decls=FORK_X_DECLS)
   bk.save_settings_backup(FakeParams({"FXFeature": 1, "NAPExtraHW": 7}))
   assert dev.fork_file("nap").read_text() == nap_before
   assert read(dev.fork_file("forkx"))["params"] == {"FXFeature": 1}
@@ -349,14 +397,14 @@ BAD_VALUES = ["abc", {"a": 1}, [1], None, float("nan"), float("inf"), -float("in
 
 
 def test_one_bad_key_does_not_block_siblings(dev):
-  hw = {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}
+  hw = {k: LIVE[k] for k in UPSTREAM_HW}
   hw.update({"NAPPedalCalibFactor": "abc", "NAPPedalEnabled": {"x": 1}, "NAPRadarOffset": float("nan"),
              "NAPBrakeFactor": float("inf"), "NAPPedalCanBus": 2.5, "NAPPedalProfile": 2 ** 40})
   dev.hw.write_text(json.dumps({"version": 1, "params": hw}))
   write_doc(dev.fork_file("nap"), {"NAPFollowDistance": "abc", "NAPAdaptiveAccel": [True]})
   dev.boot()
   bad = {"NAPPedalCalibFactor", "NAPPedalEnabled", "NAPRadarOffset", "NAPBrakeFactor", "NAPPedalCanBus", "NAPPedalProfile"}
-  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+  for k in UPSTREAM_HW:
     if k not in bad:
       assert dev.params.values[k] == LIVE[k], k
   # Bad keys fell through to declared defaults (or stayed unset).
@@ -514,7 +562,7 @@ def test_reset_preserves_hardware_and_shared_file(dev):
   reset = bk.reset_feature_settings_to_defaults(dev.params, FEATURE_DEFAULTS)
   assert sorted(reset) == ["NAPAdaptiveAccel", "NAPFollowDistance"]
   assert dev.hw.read_text() == hw_before
-  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+  for k in UPSTREAM_HW:
     assert dev.params.values[k] == LIVE[k], k
   dev.boot()  # reboot must not bring back pre-reset feature values
   assert dev.params.values["NAPFollowDistance"] == 4
@@ -530,7 +578,7 @@ def test_scenario_a_multi_fork_lifecycle(dev):
   bk.save_settings_backup(dev.params)
 
   # Switch to downstream Fork X (extra hardware key + its own features).
-  dev.boot("forkx", extra_hw=FORK_X_HW, features=FORK_X_FEATURES)
+  dev.boot("forkx", extra_hw=FORK_X_HW, prefix="FX", decls=FORK_X_DECLS)
   assert dev.params.values["NAPPedalCalibFactor"] == 1.25  # shared hardware carried over live
   dev.params.values.update({"FXFeature": 42, "FXOther": "hello", "NAPExtraHW": 3})
   bk.save_settings_backup(dev.params)
@@ -552,7 +600,7 @@ def test_scenario_a_multi_fork_lifecycle(dev):
 
   # Switch back to Fork X.
   dev.wipe_params()
-  dev.boot("forkx", extra_hw=FORK_X_HW, features=FORK_X_FEATURES)
+  dev.boot("forkx", extra_hw=FORK_X_HW, prefix="FX", decls=FORK_X_DECLS)
   assert dev.params.values["NAPExtraHW"] == 8
   assert dev.params.values["FXFeature"] == 42
   assert dev.params.values["FXOther"] == "hello"
@@ -592,7 +640,7 @@ def test_scenario_c_reset_to_defaults(dev):
   dev.boot()
   assert dev.params.values["NAPFollowDistance"] == 4
   assert dev.params.values["NAPAdaptiveAccel"] is True
-  for k in bk.SHARED_HARDWARE_NAP_KEYS:
+  for k in UPSTREAM_HW:
     assert dev.params.values[k] == LIVE[k], k
   assert dev.hw.read_bytes() == hw_before
 
@@ -650,7 +698,7 @@ def test_non_regular_file_does_not_hang_or_crash(dev):
 
 
 def test_downstream_json_and_string_feature_keys_round_trip(dev):
-  dev.use("forkx", FORK_X_HW, ("FXFeature", "FXLabel", "FXMap"))
+  dev.use("forkx", FORK_X_HW, prefix="FX", decls=dict(FORK_X_DECLS, FXFeature=(True, "bool"), FXLabel=(True, "str"), FXMap=(True, "json")))
   vals = {"FXFeature": False, "FXLabel": "", "FXMap": {"a": [1, 2]}, "NAPExtraHW": 0, "NAPRadarVIN": ""}
   bk.save_settings_backup(FakeParams(vals))
   assert read(dev.fork_file("forkx"))["params"] == {"FXFeature": False, "FXLabel": "", "FXMap": {"a": [1, 2]}}
@@ -666,4 +714,138 @@ def test_migration_from_previous_single_file_commit_format(dev):
   dev.wipe_params()
   dev.boot()
   assert dev.params.values == LIVE
-  assert read(dev.hw)["params"] == {k: LIVE[k] for k in bk.SHARED_HARDWARE_NAP_KEYS}
+  assert read(dev.hw)["params"] == {k: LIVE[k] for k in UPSTREAM_HW}
+
+# --- prefix-based auto-detection ---------------------------------------------------
+
+CAMERA_DECLS = {
+  "NAPCameraSideLeftCalib": (True, "json"),
+  "NAPCameraSideRightCalib": (True, "json"),
+  "NAPCameraRearEnable": (True, "bool"),
+  "NAPCameraConfig": (True, "json"),
+  "NAPEPASMode": (True, "int"),
+  "NAPHUDEnabled": (True, "bool"),
+  "NAPHWUltrasonicBus": (True, "int"),
+  "NAPCameraTempFrame": (False, "int"),  # CLEAR_ON_MANAGER_START
+}
+CAMERA_VALUES = {
+  "NAPCameraSideLeftCalib": {"yaw": 1.5},
+  "NAPCameraSideRightCalib": {"yaw": -1.5},
+  "NAPCameraRearEnable": False,
+  "NAPCameraConfig": {"sides": 2, "rear": True},
+  "NAPEPASMode": 2,
+  "NAPHUDEnabled": True,
+  "NAPHWUltrasonicBus": 1,
+  "NAPCameraTempFrame": 7,
+}
+
+EV_DECLS = {
+  "EVFollowDistance": (True, "int"),
+  "EVQuietChimes": (True, "bool"),
+  "EVCurveSpeedScale": (True, "float"),
+  "EVTempCounter": (False, "int"),
+}
+
+
+def test_upstream_header_classification_is_discovered(dev):
+  hw, feat = bk._classify(FakeParams())
+  assert set(hw) == set(UPSTREAM_HW) and len(hw) == 14
+  assert set(feat) == set(UPSTREAM_FEATURES) and len(feat) == 2
+  assert "NAPScriptRunning" not in hw + feat
+
+
+def test_future_camera_and_hardware_keys_route_to_shared_file(dev):
+  install_header(dev.mp, CAMERA_DECLS)
+  hw, feat = bk._classify(FakeParams())
+  for key in CAMERA_DECLS:
+    if key == "NAPCameraTempFrame":
+      assert key not in hw + feat
+    else:
+      assert key in hw, key
+      assert key not in feat, key  # hardware wins over the NAP fork prefix
+  dev.params = FakeParams(dict(LIVE, **CAMERA_VALUES))
+  bk.save_settings_backup(dev.params)
+  saved = read(dev.hw)["params"]
+  for key, val in CAMERA_VALUES.items():
+    if key == "NAPCameraTempFrame":
+      assert key not in saved
+    else:
+      assert saved[key] == val, key
+  feat_saved = read(dev.fork_file("nap"))["params"]
+  assert not any(k.startswith(("NAPCamera", "NAPEPAS", "NAPHUD", "NAPHW")) for k in feat_saved)
+
+  # Wipe and restore: camera/EPAS/HUD/HW values come back from the shared file.
+  dev.wipe_params()
+  dev.boot()
+  for key, val in CAMERA_VALUES.items():
+    if key != "NAPCameraTempFrame":
+      assert dev.params.values[key] == val, key
+  assert "NAPCameraTempFrame" not in dev.params.values
+
+
+def test_runtime_params_metadata_limits_to_registered_keys(dev):
+  class RuntimeParams(FakeParams):
+    def all_keys(self):
+      return [k.encode() for k in list(LIVE) + ["NAPScriptRunning"]]  # no camera keys registered
+
+    def get_type(self, key):
+      return {"bool": 1, "int": 2, "float": 3}[bk._HEADER_TYPES and
+                                              {k: t for k, (_, t) in _real_header_decls().items()}[key]]
+
+  install_header(dev.mp, CAMERA_DECLS)
+  hw, feat = bk._classify(RuntimeParams(LIVE))
+  assert set(hw) == set(UPSTREAM_HW)
+  assert set(feat) == set(UPSTREAM_FEATURES)
+  assert bk._key_type("NAPPedalEnabled") == "bool"
+  assert bk._key_type("NAPRadarOffset") == "float"
+
+
+def test_downstream_ev_prefix_routes_features_and_shares_hardware(dev):
+  decls = dict(CAMERA_DECLS, **EV_DECLS)
+  dev.params = FakeParams(LIVE)
+  dev.boot("nap")
+  dev.params.values.update(LIVE)
+  bk.save_settings_backup(dev.params)
+
+  # Switch to EV downstream fork: only FORK_ID / FORK_KEY_PREFIX differ.
+  dev.boot("ev", prefix="EV", decls=decls)
+  assert bk.backup_path() == str(dev.fork_file("ev"))
+  dev.params.values.update({"EVFollowDistance": 3, "EVQuietChimes": False, "EVCurveSpeedScale": 0.8,
+                            "EVTempCounter": 5, "NAPCameraRearEnable": True,
+                            "NAPCameraConfig": {"sides": 2}, "NAPHWUltrasonicBus": 3,
+                            "NAPPedalCanBus": 2})
+  bk.save_settings_backup(dev.params)
+  ev_saved = read(dev.fork_file("ev"))["params"]
+  assert ev_saved == {"EVFollowDistance": 3, "EVQuietChimes": False, "EVCurveSpeedScale": 0.8}
+  hw_saved = read(dev.hw)["params"]
+  assert hw_saved["NAPCameraRearEnable"] is True
+  assert hw_saved["NAPCameraConfig"] == {"sides": 2}
+  assert hw_saved["NAPHWUltrasonicBus"] == 3
+  assert hw_saved["NAPPedalCanBus"] == 2
+  assert not any(k.startswith("EV") for k in hw_saved)
+  # NAP's own feature file untouched by EV.
+  assert read(dev.fork_file("nap"))["params"]["NAPFollowDistance"] == LIVE["NAPFollowDistance"]
+
+  dev.wipe_params()
+  dev.boot("nap", decls=decls)
+  assert dev.params.values["NAPCameraRearEnable"] is True
+  assert dev.params.values["NAPHWUltrasonicBus"] == 3
+  assert dev.params.values["NAPPedalCanBus"] == 2
+  assert "EVFollowDistance" not in dev.params.values
+
+  dev.wipe_params()
+  dev.boot("ev", prefix="EV", decls=decls)
+  assert dev.params.values["EVFollowDistance"] == 3
+  assert dev.params.values["EVQuietChimes"] is False
+  assert dev.params.values["EVCurveSpeedScale"] == 0.8
+  assert "EVTempCounter" not in dev.params.values
+  assert dev.params.values["NAPCameraConfig"] == {"sides": 2}
+
+
+def test_excluded_and_extra_overrides(dev):
+  dev.mp.setattr(bk, "EXCLUDED_KEYS", ("NAPFollowDistance",))
+  hw, feat = bk._classify(FakeParams())
+  assert "NAPFollowDistance" not in feat
+  dev.mp.setattr(bk, "EXCLUDED_KEYS", ("NAPPedalCanBus",))
+  hw, feat = bk._classify(FakeParams())
+  assert "NAPPedalCanBus" in hw  # hardware is never excluded by the feature exclusion list
