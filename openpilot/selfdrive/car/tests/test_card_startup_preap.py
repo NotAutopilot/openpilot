@@ -101,7 +101,7 @@ def test_published_preap_safety_survives_passive_transitions(monkeypatch, enable
 
 
 @pytest.mark.parametrize("block", ["passive", "invalid", "no_entry"])
-@pytest.mark.parametrize("hold_ms", [450, 500])
+@pytest.mark.parametrize("hold_ms", [200, 250])
 def test_pedal_gesture_requires_live_entry_permission_through_second_hold(monkeypatch, block, hold_ms):
   with OpenpilotPrefix():
     monkeypatch.setattr(Params, "put", partialmethod(Params.put, block=True))
@@ -176,13 +176,13 @@ def test_pedal_gesture_requires_live_entry_permission_through_second_hold(monkey
     assert lateral_only(main) == interrupted
     lateral_only(idle)
 
-    # Only a fresh pair may resume on release or SET at 500 ms. Generic RES
+    # Only a fresh pair may resume on release or SET at 250 ms. Generic RES
     # being blocked without a previous speed does not block Pre-AP MAIN.
     lateral_only(main, "resumeBlocked")
     lateral_only(idle)
     for _ in range(0, hold_ms, 50):
       lateral_only(main)
-    captured, intent, _ = tick(idle if hold_ms < 500 else main)
+    captured, intent, _ = tick(idle if hold_ms < 250 else main)
     assert captured.enableLongControl
     assert intent.preapLongitudinalIntent == custom.CarStateSP.PreapLongitudinalIntent.enable
     assert captured.vCruise == captured.vCruiseCluster == pytest.approx(18.)

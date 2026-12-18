@@ -37,20 +37,19 @@ A second rising MAIN counts only when it is a distinct press and falls
 strictly inside the configured double-pull window.
 That window is capped at 400 ms.
 Longitudinal control does not start on that edge.
-It starts on a fresh IDLE release after the second press.
 
-If that release is before 500 ms, resume the saved maximum.
-If the maximum is unset, capture the current filtered `vEgo` once instead.
+- **Resume:** release the second pull before 250 ms. Cruise uses the saved
+  maximum, which may be higher than the current speed. If no speed is saved,
+  cruise sets the current speed.
+- **Set current speed:** hold the second pull until the “Pedal Cruise Engaged”
+  prompt, then release. The first fresh stalk sample at or after 250 ms
+  sets the maximum to the current filtered speed and requests engagement.
+  A release at or after the threshold also counts. Continued holding and
+  release do not change the speed again.
 
-If MAIN stays held until 500 ms, capture the current filtered `vEgo` once.
-If the release is at or after 500 ms, capture once.
-Do not capture again on later frames of the same hold.
-A 500 ms hold does not by itself start longitudinal control.
-
-A release just under 500 ms is still a resume.
-If the saved maximum is above the current speed, the car can accelerate
-toward that higher maximum.
-A driver who meant to set the current speed can miss the capture by releasing early.
+The steering chime alone does not confirm pedal cruise. The pedal prompt
+confirms that openpilot accepted the request, not that the pedal has already
+applied power. If the request is interrupted, start with two fresh pulls.
 
 One-detent and five-detent moves change the maximum whether cruise is engaged or not.
 Step in the Tesla display unit, then store kph.

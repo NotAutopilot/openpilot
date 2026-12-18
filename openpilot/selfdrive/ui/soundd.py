@@ -82,6 +82,7 @@ class Soundd(QuietMode):
     self.load_sounds()
 
     self.current_alert = AudibleAlert.none
+    self.pedal_engage_prompt = False
     self.current_volume = MIN_VOLUME
     self.current_sound_frame = 0
 
@@ -160,7 +161,14 @@ class Soundd(QuietMode):
 
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
-      new_alert = sm['selfdriveState'].alertSound.raw
+      state = sm['selfdriveState']
+      new_alert = state.alertSound.raw
+      # Steering and pedal admission share engage.wav. A second admission
+      # can replace the steering banner without a silent frame in between.
+      pedal_prompt = new_alert == AudibleAlert.engage and state.alertType == 'pedalCruiseEnabled/permanent'
+      if pedal_prompt and not self.pedal_engage_prompt and self.current_alert == AudibleAlert.engage:
+        self.current_sound_frame = 0
+      self.pedal_engage_prompt = pedal_prompt
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)

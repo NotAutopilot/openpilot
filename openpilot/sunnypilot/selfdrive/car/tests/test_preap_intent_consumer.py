@@ -552,7 +552,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.mads.update(cs)
     chimes, self.chimes_prev = update_preap_chimes(
       lat_engaged=bool(cs.cruiseState.enabled),
-      long_engaged=bool(cs.enableLongControl),
+      long_engaged=bool(op_enabled and cs.enableLongControl),
       prev=self.chimes_prev,
     )
     self.cs_prev = cs
@@ -634,7 +634,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
         self.adapter.pedal_gesture_blocked = self.events.has(EventName.bigModelLoading)
       held = any(start <= tick < start + 10 for start in presses)
       button = CruiseButtons.MAIN if held else CruiseButtons.IDLE
-      events, events_sp, op_enabled, _ = self._sample(button, 1000 + round(tick * DT_CTRL * 1000), model_sm=model_sm)
+      events, events_sp, op_enabled, chimes = self._sample(button, 1000 + round(tick * DT_CTRL * 1000), model_sm=model_sm)
       self.assertEqual(events.has(EventName.bigModelLoading), tick < SWITCHING_TICKS)
       self.assertEqual(events_sp.has(EventNameSP.bigModelReady), tick == SWITCHING_TICKS)
       self.assertEqual(events_sp.has(EventNameSP.lkasEnable), tick in presses)
@@ -647,6 +647,7 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
         self.assertIn(ET.NO_ENTRY, self.op_sm.current_alert_types)
       self.assertFalse(self.events_sp.has(EventNameSP.silentLkasEnable))
       self.assertEqual(op_enabled, tick >= retry + 35)
+      self.assertEqual(chimes.long_engage, tick == retry + 35)
       self.assertEqual(self.mads.enabled, tick >= retry)
       self.assertEqual(self.mads.active, tick >= retry)
 
@@ -674,13 +675,20 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
   def test_held_second_captures_once_without_resuming_saved_speed_first(self):
     self._assert_no_long(self._sample(CruiseButtons.RES_ACCEL, 800))
     self._assert_no_long(self._sample(CruiseButtons.IDLE, 900))
+    # Enter steering only and let the first pull expire before the SET pair.
     self._first_pull()
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1100))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1500))
+    self.assertTrue(self.mads.active)
+
+    self._first_pull(t_ms=1600)
     self._press_second()
-    for t_ms in (1350, 1450, 1550, 1650, 1700):
-      self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms))
+    second = self.time_ms
+    for held_ms in (100, 200, 240):
+      self._assert_no_long(self._sample(CruiseButtons.MAIN, second + held_ms))
       self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 73.0)
 
-    events, events_sp, op_enabled, chimes = self._sample(CruiseButtons.MAIN, 1750, v_ego=15.0)
+    events, events_sp, op_enabled, chimes = self._sample(CruiseButtons.MAIN, second + 280, v_ego=15.0)
     self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
     self.assertEqual(self.cs_sp.preapLateralIntent, Lateral.none)
     self.assertTrue(events.has(EventName.buttonEnable))
@@ -690,12 +698,15 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertTrue(chimes.long_engage)
     self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 54.0)
     sequence = self.cs_sp.preapIntentSequence
-    for button, t_ms in ((CruiseButtons.MAIN, 1850), (CruiseButtons.IDLE, 1950)):
-      events, _, op_enabled, chimes = self._sample(button, t_ms, v_ego=10.0)
+    for button, held_ms in ((CruiseButtons.MAIN, 320), (CruiseButtons.IDLE, 350)):
+      events, events_sp, op_enabled, chimes = self._sample(button, second + held_ms, v_ego=10.0)
       self.assertEqual(self.cs_sp.preapIntentSequence, sequence)
       self.assertTrue(op_enabled)
+      self.assertTrue(self.mads.active)
       self.assertFalse(events.has(EventName.buttonEnable))
+      self.assertFalse(events_sp.has(EventNameSP.lkasEnable))
       self.assertFalse(chimes.long_engage)
+      self.assertFalse(chimes.long_disengage)
       self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 54.0)
 
   def test_release_at_hold_threshold_captures_instead_of_resuming(self):
@@ -703,9 +714,9 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self._assert_no_long(self._sample(CruiseButtons.IDLE, 900))
     self._first_pull()
     self._press_second()
-    for t_ms in (1350, 1450, 1550, 1650):
+    for t_ms in (1350, 1450):
       self._assert_no_long(self._sample(CruiseButtons.MAIN, t_ms))
-    events, _, op_enabled, chimes = self._sample(CruiseButtons.IDLE, 1750, v_ego=10.0)
+    events, _, op_enabled, chimes = self._sample(CruiseButtons.IDLE, 1500, v_ego=10.0)
     self.assertEqual(self.cs_sp.preapLongitudinalIntent, Longitudinal.enable)
     self.assertTrue(events.has(EventName.buttonEnable))
     self.assertTrue(op_enabled)
@@ -716,8 +727,9 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
   def test_brake_during_second_pull_discards_request(self):
     self._first_pull()
     self._press_second()
-    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1300, brake=True))
-    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1350))
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1400))
+    self._assert_no_long(self._sample(CruiseButtons.MAIN, 1500, brake=True))
+    self._assert_no_long(self._sample(CruiseButtons.IDLE, 1600))
     self.assertTrue(self.mads.enabled)
     self.assertFalse(self.adapter.engagement.target_speed_initialized)
 
@@ -819,10 +831,11 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self._second_pull(gas=False)
     cs = self._cs()
     cs.steerFaultPermanent = True
-    events, _, op_enabled, _ = self._tick(cs)
+    events, _, op_enabled, chimes = self._tick(cs)
     self.assertTrue(events.has(EventName.steerUnavailable))
     self.assertFalse(op_enabled)
     self.assertFalse(self.mads.enabled)
+    self.assertTrue(chimes.long_disengage)
 
 
 class _PausePandaSM(dict):
