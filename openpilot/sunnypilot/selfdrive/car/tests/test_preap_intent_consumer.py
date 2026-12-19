@@ -733,14 +733,16 @@ class TestPedalLongitudinalHostFlow(unittest.TestCase):
     self.assertTrue(events.has(EventName.buttonCancel))
     self.assertTrue(chimes.long_disengage)
     self.assertFalse(op_enabled or self.mads.enabled)
-    self.assertFalse(self.adapter.engagement.target_speed_initialized)
-    self.assertEqual(self.adapter.engagement.pedal_speed_kph, 0.0)
+    self.assertTrue(self.adapter.engagement.target_speed_initialized)
+    self.assertEqual(cs.cruiseState.speed, 20.0)
 
     self.adapter.engagement.handle_steering_disengage(False)
     self._assert_no_long(self._sample(CruiseButtons.IDLE, 1500))
     self._assert_no_long(self._sample(CruiseButtons.IDLE, 3000))
     self.assertFalse(self.mads.enabled)
     self._first_pull(t_ms=3100)
+    self._second_pull(gas=False, v_ego=10.0)
+    self.assertAlmostEqual(self.adapter.engagement.pedal_speed_kph, 72.0)
 
   def test_takeover_discards_held_second_pull(self):
     self._first_pull()
@@ -856,7 +858,8 @@ class TestSteeringTakeoverPedalOutput(unittest.TestCase):
     self._update_epas(2)
     self.assertTrue(self.cs.out.steeringDisengage)
     self.assertFalse(self.cs.cruiseEnabled or self.cs.enableLongControl)
-    self.assertFalse(self.cs.engagement.target_speed_initialized)
+    self.assertTrue(self.cs.engagement.target_speed_initialized)
+    self.assertEqual(self.cs.out.cruiseState.speed, 20.0)
     self.assertFalse(self._pedal_enabled(4))
     self.assertFalse(self.cs.pedal_authority_requested)
 

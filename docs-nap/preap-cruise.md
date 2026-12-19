@@ -20,8 +20,12 @@ Clip the stored value to 0..145 kph, including both ends.
 Do not raise an unset or low target to 40 kph.
 
 The maximum lasts for the current drive only.
-Keep it through a brake, a cancel, and the first MAIN pull.
-Clear it when the car leaves Drive, and on a hard fault.
+Braking, canceling, taking over the wheel, and the first MAIN pull keep the maximum.
+Taking over the wheel disengages both steering and pedal cruise. Releasing the
+wheel does not re-engage either one. A fresh quick double pull resumes the
+saved maximum, even if the car has slowed down.
+Clear the maximum when the car leaves Drive, on a hard fault, or when cooperative
+steering loses valid sensor feedback.
 Do not keep it across a restart.
 
 ## Stalk
