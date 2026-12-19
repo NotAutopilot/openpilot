@@ -23,6 +23,7 @@ def wizard(request, monkeypatch, tmp_path):
   monkeypatch.setattr(screen.Screen, 'render', lambda *_: None)
   monkeypatch.setattr(screen.HtmlRenderer, 'get_total_height', lambda *_: 3000)
   monkeypatch.setattr(device.ui_state, 'params', Params(str(tmp_path)))
+  monkeypatch.setattr(device.ui_state, 'started', False)
   monkeypatch.setattr(device.ui_state, 'sm', {'carParams': structs.CarParams.new_message(radarUnavailable=True)})
   monkeypatch.setattr(device, 'read_vehicle', lambda _: Vehicle('', Gear.park))
   device.open_training(lambda: None)
@@ -51,6 +52,66 @@ def review(w):
     assert not w.page.targets[-1][0].enabled
     click(w, i)
   click(w)
+  assert not training_enabled(w.params)
+
+
+def test_already_on_in_park_opens_without_waiting_for_car_params(wizard, monkeypatch):
+  from openpilot.cereal import messaging
+  from openpilot.selfdrive.ui.nap_onboarding import device, vehicle
+
+  wizard.cancel_onboarding()
+  state = device.ui_state
+  monkeypatch.setattr(state, 'started', True)
+  sm = messaging.SubMaster(['carState', 'carParams', 'deviceState'])
+  monkeypatch.setattr(state, 'sm', sm)
+  monkeypatch.setattr(vehicle, 'monotonic', lambda: 10.02)
+  msg = messaging.new_message('carState', valid=True)
+  msg.carState.canValid = True
+  msg.carState.standstill = False
+  msg.carState.gearShifter = 'park'
+  sm.update_msgs(10., [msg])
+  assert device.can_open_training()
+  device.open_training(lambda: None)
+  w = device.gui_app.get_active_widget()
+  w.render()
+  assert w.history[-1] == w.welcome and w.suspended_page is None
+  assert not training_enabled(w.params)
+  msg.carState.gearShifter = 'drive'
+  sm.update_msgs(10.01, [msg])
+  w.render()
+  assert not device.can_open_training() and w.suspended_page is not None
+  msg.carState.gearShifter = 'park'
+  sm.update_msgs(10.02, [msg])
+  w.render()
+  assert w.suspended_page is None
+  monkeypatch.setattr(vehicle, 'monotonic', lambda: 11.)
+  assert not device.can_open_training()
+
+
+def test_device_pull_lesson_waits_for_the_physical_stalk(wizard, monkeypatch):
+  from openpilot.cereal import messaging
+  from openpilot.selfdrive.ui.nap_onboarding import practice
+
+  w = wizard
+  w.open(w.single_pull)
+  now = 1_000_000_000
+  batch = []
+  monkeypatch.setattr(practice, 'monotonic_ns', lambda: now)
+  monkeypatch.setattr(messaging, 'sub_sock', lambda *_, **__: object())
+  monkeypatch.setattr(messaging, 'drain_sock', lambda _: batch)
+  w.render()
+  assert not w.page.targets[-1][0].enabled
+  # Idle, a quick pull and release, then idle through the double-pull window.
+  for counter, lever in enumerate([0, 2, 0, 0, 0, 0]):
+    now += 100_000_000
+    packet = messaging.new_message('can', 1, valid=True, logMonoTime=now)
+    frame = packet.can[0]
+    frame.src, frame.address = 0, 0x45
+    data = bytes([lever, 0, 0, 0, 0, 0, counter << 4])
+    frame.dat = data + bytes([practice.STALK_CRC(data)])
+    batch[:] = [packet]
+    w.render()
+  assert w.page.targets[-1][0].enabled
   assert not training_enabled(w.params)
 
 

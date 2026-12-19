@@ -2,6 +2,7 @@
 from functools import partial
 
 from openpilot.selfdrive.ui.ui_state import UIStatus
+from openpilot.selfdrive.ui.nap_onboarding.practice import Exercise, Practice
 from openpilot.system.ui.lib.application import FontWeight
 from openpilot.selfdrive.ui.nap_onboarding.four_screen import FourScreen, HoldPill
 from openpilot.selfdrive.ui.nap_onboarding.screen import AMBER, ASSETS, BOLD, MUTED, WHITE, Notice, Rect
@@ -178,14 +179,17 @@ class FourWizard(Wizard):
     s.lesson('1 / 6' if self.pedal else '1 / 5', 'Pull once', ['Pull toward you and', 'release to request', 'steering assistance.'],
              picture='training/nap_stalk_pull.png')
     result = 'No saved MAX? Two quick pulls set your current speed.' if self.pedal else 'Check the Tesla cluster for cruise status.'
-    s.hint(lambda: result if pulled else 'Try one pull of the cruise stalk.')
-    s.key('Pull', pull, 119, 258, lambda: not pulled)
+    if self.live:
+      s.watch(Practice(Exercise.PULL, pull), lambda: 'One pull detected.' if pulled else 'Pull the cruise stalk once.')
+    else:
+      s.hint(lambda: result if pulled else 'Try one pull of the cruise stalk.')
+      s.key('Pull', pull, 119, 258, lambda: not pulled)
     s.nav(self.back, lambda: self.open(partial(self.double_pull, False)), enabled=lambda: pulled)
 
   def double_pull(self, hold, s):
     if hold:
       count, title = '3 / 6', 'Set current speed'
-      lines = ['Pull twice quickly.', 'Hold the second pull', 'for half a second.']
+      lines = ['Pull twice quickly.', 'Hold the second pull', 'until “Release now.”']
       result = 'MAX changed from 35 to 27 mph.'
     elif self.pedal:
       count, title = '2 / 6', 'Resume 35 mph'
@@ -202,9 +206,13 @@ class FourWizard(Wizard):
       if hold:
         road.target = 27
 
-    pull = s.pull_key(hold, engage, result)
-    if self.pedal:
-      pull.hint = 'Driving at 27 mph. ' + ('Tap, then hold.' if hold else 'Tap twice quickly.')
+    if self.live:
+      pull = Practice(Exercise.HOLD if hold else Exercise.RESUME, engage)
+      s.watch(pull, lambda: 'Two pulls detected. Check the example.' if pull.done else 'Use the cruise stalk.')
+    else:
+      pull = s.pull_key(hold, engage, result)
+      if self.pedal:
+        pull.hint = 'Driving at 27 mph. ' + ('Tap, then hold.' if hold else 'Tap twice quickly.')
     destination = partial(self.double_pull, True) if self.pedal and not hold else self.lower_speed
     s.nav(self.back, lambda: self.open(destination), enabled=lambda: pull.done)
 
@@ -214,8 +222,14 @@ class FourWizard(Wizard):
     road = s.lesson('4 / 6' if self.pedal else '3 / 5', 'Lower set speed', lines, target=27, pedal=self.pedal)
 
     def adjust(change):
-      road.target += change
+      road.target = max(0, min(90, road.target + change))
 
+    if self.live:
+      s.watch(Practice(Exercise.SPEED, adjust=adjust),
+              lambda: f'Example MAX: {road.target} mph.' if road.target < 27 else 'Move the stalk down to set MAX below 27 mph.')
+      s.nav(self.back, lambda: self.open(partial(self.brake, road.target if self.pedal else None)),
+            enabled=lambda: road.target < 27 and s.practice.released)
+      return
     s.hint(lambda: f'MAX is {road.target} mph. You are going 27 mph.' if road.target < 27 else 'Move the stalk down to set MAX below 27 mph.')
     s.key('Back', self.back, 10, 78, size=18)
     s.key('Up', partial(adjust, 1), 96, 75, lambda: road.target < 90, size=19)
@@ -234,10 +248,13 @@ class FourWizard(Wizard):
 
     road = s.lesson('5 / 6' if self.pedal else '4 / 5', lambda: 'Cruise canceled' if braking else 'Cancel cruise', [
       lambda: 'You control speed.' if braking else 'Press the brake to',
-      lambda: 'NAP is still helping' if braking else 'take over speed.',
-      lambda: 'you steer.' if braking else 'Watch the dot.'], target=target, pedal=self.pedal)
-    s.hint(lambda: 'Cyan dot: steering only.' if braking else 'In this example, steering and cruise are active.')
-    s.key('Press the brake', brake, 119, 258, lambda: not braking)
+      lambda: 'Steering can stay on' if braking else 'take over speed.',
+      lambda: 'after braking.' if braking else 'Watch the dot.'], target=target, pedal=self.pedal)
+    if self.live:
+      s.watch(Practice(Exercise.BRAKE, brake), lambda: 'Brake detected. Cyan dot: steering only.')
+    else:
+      s.hint(lambda: 'Cyan dot: steering only.' if braking else 'In this example, steering and cruise are active.')
+      s.key('Press the brake', brake, 119, 258, lambda: not braking)
     s.nav(self.back, lambda: self.open(partial(self.cancel, target)), enabled=lambda: braking)
 
   def cancel(self, target, s):
@@ -246,8 +263,11 @@ class FourWizard(Wizard):
 
     road = s.lesson('6 / 6' if self.pedal else '5 / 5', 'Take full control', ['Push the whole stalk', 'away from you, not', 'the button on its end.'],
                     status=UIStatus.LAT_ONLY, target=target, pedal=self.pedal)
-    s.hint(lambda: 'You steer and control speed.' if road.status == UIStatus.DISENGAGED else 'The green wheel means steering is still active.')
-    s.key('Push away', cancel, 119, 258, lambda: road.status != UIStatus.DISENGAGED)
+    if self.live:
+      s.watch(Practice(Exercise.CANCEL, cancel), lambda: 'Cancel detected.' if road.status == UIStatus.DISENGAGED else 'Push the cruise stalk away.')
+    else:
+      s.hint(lambda: 'You steer and control speed.' if road.status == UIStatus.DISENGAGED else 'The green wheel means steering is still active.')
+      s.key('Push away', cancel, 119, 258, lambda: road.status != UIStatus.DISENGAGED)
     s.nav(self.back, lambda: self.open(self.supervision), enabled=lambda: road.status == UIStatus.DISENGAGED)
 
   def supervision(self, s):

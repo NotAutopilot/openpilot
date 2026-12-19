@@ -71,6 +71,19 @@ def test_stale_or_invalid_data_cancels_park(ui, service, failed):
   assert_blocked(ui)
 
 
+@pytest.mark.parametrize('service', ['carParams', 'pandaStates', 'can', 'selfdriveState', 'selfdriveStateSP'])
+def test_park_is_enough_for_opening_but_not_acceptance(ui, service):
+  ui.sm.seen[service] = False
+  assert vehicle.read_position(ui).parked
+  assert_blocked(ui)
+
+
+@pytest.mark.parametrize('gear', ['neutral', 'drive', 'reverse', 'unknown'])
+def test_only_park_admits_setup_with_ignition_on(ui, gear):
+  ui.sm['carState'].gearShifter = gear
+  assert not vehicle.read_position(ui).parked
+
+
 def test_no_can_frames_is_not_a_live_vehicle(ui):
   ui.sm["can"] = []
   assert_blocked(ui)

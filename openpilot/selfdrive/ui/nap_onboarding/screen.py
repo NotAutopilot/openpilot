@@ -8,6 +8,7 @@ import raylib_nb as rl
 from opendbc.car import structs
 from opendbc.car.tesla.preap.engagement import PEDAL_DOUBLE_PULL_MAX_MS, PEDAL_HOLD_MS
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
+from openpilot.selfdrive.ui.nap_onboarding.practice import Practice
 from openpilot.selfdrive.ui.onroad.augmented_road_view import BORDER_COLORS
 from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.hud_renderer import HudRendererSP
@@ -219,10 +220,22 @@ class Screen(Widget):
     self.targets: list[tuple[Widget, Action]] = []
     self.focus: Widget | None = None
     self.hold: HoldGesture | None = None
+    self.practice: Practice | None = None
     self.pull: PullGesture | None = None
     self.gear_keys = {}
     self.await_press = False
     self.suspended = False
+
+  def hide_event(self):
+    if self.practice is not None:
+      self.practice.suspend()
+    super().hide_event()
+
+  def watch(self, practice: Practice, feedback: Callable[[], str]):
+    self.practice = practice
+    self.rules.append(690)
+    self.label('Practice in Park  /  NAP off', PAD, 750, 600, 39, MUTED, BOLD)
+    self.label(lambda: practice.hint or feedback(), 750, 750, 1302, 41, BLUE, BOLD)
 
   def exit_button(self, cancel):
     self.button('Exit setup', cancel, 1732, 28, 320, 84, size=36)

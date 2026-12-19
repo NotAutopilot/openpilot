@@ -8,7 +8,7 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import FONT_SIZES, WHEEL_GR
 from openpilot.selfdrive.ui.mici.widgets.button import BigPillButton
 from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import PREAP_GREY
 from openpilot.selfdrive.ui.ui_state import UIStatus
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import gui_label
 from openpilot.selfdrive.ui.nap_onboarding.screen import AMBER, ASSETS, BOLD, GEARS, GREEN, MUTED, WHITE, HoldGesture, PullGesture, Rect, Screen
@@ -119,6 +119,11 @@ class FourScreen(Screen):
   focus_roundness = 1.0
   focus_gap = 2
   focus_width = 2
+
+  def watch(self, practice, feedback):
+    self.practice = practice
+    self.hint(lambda: practice.hint or feedback())
+    self.label('Practice in Park  /  NAP off', 119, 190, 258, 17, MUTED, BOLD, TextAlignment.CENTER)
 
   def exit_button(self, cancel):
     self.key('Exit setup', cancel, 408, 118, size=16, y=1, height=28)

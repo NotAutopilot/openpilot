@@ -3,6 +3,7 @@ from functools import partial
 
 import raylib_nb as rl
 from openpilot.selfdrive.ui.ui_state import UIStatus
+from openpilot.selfdrive.ui.nap_onboarding.practice import Exercise, Practice
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.nap_onboarding.screen import (
   AMBER, ASSETS, BLUE, BOLD, CENTER, GREEN, MUTED, PAD, WHITE, WIDTH, Gear, HoldButton, Notice, Rect, RoadView, Screen,
@@ -298,7 +299,7 @@ class Wizard(Widget):
     s.heading('Practice the controls', count='1 of 6' if self.pedal else '1 of 5')
     s.picture('training/nap_stalk_pull.png', 64, 158, 855, 470)
     s.label('Pull the stalk once', 974, 151, 1090, 66, WHITE, BOLD)
-    s.paragraph('Pull the cruise stalk toward you and release it. A single pull requests steering assistance. Check the border to see what engaged.',
+    s.paragraph('Pull the cruise stalk toward you and release it. On a drive, a single pull requests steering assistance. In Park, nothing engages.',
                 974, 266, 1090, 43)
     pulled = False
 
@@ -306,8 +307,11 @@ class Wizard(Widget):
       nonlocal pulled
       pulled = True
 
-    s.label(lambda: 'Steering requested.' if pulled else 'Try one pull.', 974, 568, 1090, 41, BLUE, BOLD)
-    s.inputs([('Pull', pull, lambda: not pulled)], 'Simulated stalk')
+    if self.live:
+      s.watch(Practice(Exercise.PULL, pull), lambda: 'One pull detected.' if pulled else 'Pull the cruise stalk once.')
+    else:
+      s.label(lambda: 'Steering requested.' if pulled else 'Try one pull.', 974, 568, 1090, 41, BLUE, BOLD)
+      s.inputs([('Pull', pull, lambda: not pulled)], 'Simulated stalk')
     s.footer(self.back, lambda: self.open(partial(self.double_pull, False)), enabled=lambda: pulled)
 
   def double_pull(self, hold, s):
@@ -315,13 +319,13 @@ class Wizard(Widget):
     road = s._child(RoadView(UIStatus.LAT_ONLY, 35 if self.pedal else None))
     if hold:
       title = 'Set your current speed'
-      action = 'Pull twice quickly. Hold the second pull for half a second, then release.'
-      detail = "You're going 27 mph. Watch MAX change from 35 to 27."
+      action = 'Pull twice quickly. Hold the second pull until you see “Release now.”'
+      detail = 'In this example, you’re going 27 mph. Watch MAX change from 35 to 27.'
       result = 'MAX changed from 35 to 27 mph.'
     elif self.pedal:
       title = 'Resume a saved speed'
       action = 'Pull twice quickly. Release both pulls right away.'
-      detail = "You're going 27 mph. MAX is 35, so the car may speed up. If no speed is saved, cruise uses your current speed."
+      detail = 'Example: at 27 mph with MAX at 35, the car may speed up. Without a saved speed, cruise uses your current speed.'
       result = 'Cruise resumed. MAX is still 35 mph.'
     else:
       title = 'Engage factory cruise'
@@ -337,7 +341,11 @@ class Wizard(Widget):
       if hold:
         road.target = 27
 
-    pull = s.pull_input(hold, engage, result)
+    if self.live:
+      pull = Practice(Exercise.HOLD if hold else Exercise.RESUME, engage)
+      s.watch(pull, lambda: 'Two pulls detected. Check the example display.' if pull.done else 'Use the cruise stalk.')
+    else:
+      pull = s.pull_input(hold, engage, result)
     destination = partial(self.double_pull, True) if self.pedal and not hold else self.lower_speed
     s.footer(self.back, lambda: self.open(destination), enabled=lambda: pull.done)
 
@@ -350,7 +358,7 @@ class Wizard(Widget):
                 'MAX is an example here. For factory cruise, check the set speed on the Tesla instrument cluster.', 1220, 488, 832, 39)
 
     def adjust(change):
-      road.target += change
+      road.target = max(0, min(90, road.target + change))
 
     def feedback():
       if road.target == road.speed:
@@ -359,12 +367,16 @@ class Wizard(Widget):
         return 'That raised MAX. Try down.'
       return f'MAX is now {road.target} mph.'
 
-    choices = [('Up', partial(adjust, 1), lambda: road.target < 90),
-               ('Light down' if self.pedal else 'Down', partial(adjust, -1), lambda: road.target > 0)]
-    if self.pedal:
-      choices.append(('Deep down', partial(adjust, -5), lambda: road.target >= 5))
-    s.inputs(choices, feedback)
-    s.footer(self.back, lambda: self.open(partial(self.brake, road.target if self.pedal else None)), enabled=lambda: road.target < road.speed)
+    if self.live:
+      s.watch(Practice(Exercise.SPEED, adjust=adjust), feedback)
+    else:
+      choices = [('Up', partial(adjust, 1), lambda: road.target < 90),
+                 ('Light down' if self.pedal else 'Down', partial(adjust, -1), lambda: road.target > 0)]
+      if self.pedal:
+        choices.append(('Deep down', partial(adjust, -5), lambda: road.target >= 5))
+      s.inputs(choices, feedback)
+    s.footer(self.back, lambda: self.open(partial(self.brake, road.target if self.pedal else None)),
+             enabled=lambda: road.target < road.speed and (s.practice is None or s.practice.released))
 
   def brake(self, target, s):
     s.heading('Practice the controls', count='5 of 6' if self.pedal else '4 of 5')
@@ -378,9 +390,12 @@ class Wizard(Widget):
 
     s.label(lambda: 'Cruise canceled' if braking else 'Brake to cancel cruise', 1220, 149, 832, 62, WHITE, BOLD)
     s.label(lambda: 'You control speed now.' if braking else 'Cruise controls speed.', 1220, 273, 832, 49, WHITE, BOLD)
-    s.label(lambda: 'NAP is still helping you steer.' if braking else 'NAP is helping you steer.', 1220, 359, 832, 43)
+    s.label(lambda: 'Steering can stay on after braking.' if braking else 'This example shows steering on.', 1220, 359, 832, 43)
     s.label(lambda: 'Cyan means steering only.' if braking else 'Watch the green border.', 1220, 542, 832, 42, BLUE, BOLD)
-    s.inputs([('Press the brake', brake, lambda: not braking)], 'Simulated brake')
+    if self.live:
+      s.watch(Practice(Exercise.BRAKE, brake), lambda: 'Brake detected. The example border is cyan.')
+    else:
+      s.inputs([('Press the brake', brake, lambda: not braking)], 'Simulated brake')
     s.footer(self.back, lambda: self.open(partial(self.cancel, target)), enabled=lambda: braking)
 
   def cancel(self, target, s):
@@ -394,7 +409,10 @@ class Wizard(Widget):
 
     s.label(lambda: 'You steer and control speed.' if road.status == UIStatus.DISENGAGED else 'Cyan: steering is still active.',
             1220, 554, 832, 42, BLUE, BOLD)
-    s.inputs([('Push away', cancel, lambda: road.status != UIStatus.DISENGAGED)], 'Simulated stalk')
+    if self.live:
+      s.watch(Practice(Exercise.CANCEL, cancel), lambda: 'Cancel detected.' if road.status == UIStatus.DISENGAGED else 'Push the cruise stalk away.')
+    else:
+      s.inputs([('Push away', cancel, lambda: road.status != UIStatus.DISENGAGED)], 'Simulated stalk')
     s.footer(self.back, lambda: self.open(self.supervision), enabled=lambda: road.status == UIStatus.DISENGAGED)
 
   def supervision(self, s):

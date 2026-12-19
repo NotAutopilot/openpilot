@@ -5,14 +5,14 @@ from opendbc.car.tesla.preap.nap_params import NAPParamKeys as Keys
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.preap_enable import accept_training, training_enabled
 from openpilot.selfdrive.ui.nap_onboarding.four import FourWizard
-from openpilot.selfdrive.ui.nap_onboarding.vehicle import read_vehicle
+from openpilot.selfdrive.ui.nap_onboarding.vehicle import read_position, read_vehicle
 from openpilot.selfdrive.ui.nap_onboarding.wizard import Wizard
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 
 
 def can_open_training() -> bool:
-  return ui_state.is_offroad() or read_vehicle(ui_state).parked
+  return ui_state.is_offroad() or read_position(ui_state).parked
 
 
 class DeviceWizard(Wizard):
@@ -21,7 +21,7 @@ class DeviceWizard(Wizard):
   def __init__(self, refresh: Callable[[], None]):
     self.params = ui_state.params
     self.refresh = refresh
-    self.vehicle = read_vehicle(ui_state)
+    self.vehicle = read_position(ui_state)
     self.started_in_park = self.vehicle.parked
     self.runner = None
     super().__init__()
@@ -49,7 +49,10 @@ class DeviceWizard(Wizard):
   def _render(self, rect):
     if not self.enabled:
       return
-    self.vehicle = read_vehicle(ui_state)
+    step = self.history[-1]
+    lesson = self.suspended_page if self.suspended_page is not None else self.page
+    needs_vehicle = lesson.practice is not None or step in (self.calibration, self.confirm_setup, self.reload_hardware)
+    self.vehicle = read_vehicle(ui_state) if needs_vehicle else read_position(ui_state)
     if self.vehicle.parked:
       self.started_in_park = True
     if self.runner is not None:
@@ -60,7 +63,6 @@ class DeviceWizard(Wizard):
         return
       self.runner.controller.request_exit()
 
-    step = self.history[-1]
     ready = self.vehicle.parked or (step == self.calibration and self.vehicle.neutral and self.vehicle.brake_held)
     if self.suspended_page is not None:
       if self.vehicle.parked:
@@ -70,6 +72,8 @@ class DeviceWizard(Wizard):
       self.suspended_page = self.page
       self.page.suspend()
       self._show(self.paused)
+    if self.page.practice is not None:
+      self.page.practice.update(self.vehicle.brake_held)
     self.page.render(rect)
 
   def paused(self, s):
