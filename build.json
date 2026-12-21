@@ -1,0 +1,11 @@
+{
+  "channel": "naponsp",
+  "openpilot": {
+    "version": "2026.003.000",
+    "release_notes": "Pre-AP: keep saved pedal cruise speed after wheel takeover",
+    "git_commit": "c4fb5e098579ecc5c0f063bca0048aa4fc39d73b",
+    "git_origin": "https://github.com/NotAutopilot/openpilot.git",
+    "git_commit_date": "2026-12-19T09:06:53-05:00",
+    "build_style": "prebuilt"
+  }
+}
