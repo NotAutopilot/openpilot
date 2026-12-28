@@ -256,7 +256,7 @@ sections:
     description: |-
       Set a timer to delay the auto lane change operation when the blinker is used. No nudge on the steering wheel is required to auto lane change if a timer is set. Default is Nudge.
     details: |-
-      Please use caution when using this feature. Only use the blinker when traffic and road conditions permit.
+      Please use caution when using this feature. Only use the blinker when traffic and road conditions permit. Cars without blind spot monitoring, including Pre-AP Model S, will start a timed lane change even if a vehicle is beside you.
     options:
     - value: -1
       label: 'Off'

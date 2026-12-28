@@ -13,6 +13,7 @@ from openpilot.sunnypilot.selfdrive.car.sync_sunnylink_params import CAR_LIST_JS
 ONROAD_BRIGHTNESS_MIGRATION_VERSION: str = "1.0"
 ONROAD_BRIGHTNESS_TIMER_MIGRATION_VERSION: str = "1.0"
 TORQUE_CONTROL_TUNE_MIGRATION_VERSION: str = "1.0"
+PREAP_AUTO_LANE_CHANGE_MIGRATION_VERSION: str = "1.0"
 
 # index → seconds mapping for OnroadScreenOffTimer (SSoT)
 ONROAD_BRIGHTNESS_TIMER_VALUES = {0: 3, 1: 5, 2: 7, 3: 10, 4: 15, 5: 30, **{i: (i - 5) * 60 for i in range(6, 16)}}
@@ -127,6 +128,37 @@ def _migrate_torque_control_tune(_params):
     cloudlog.exception(f"Error migrating TorqueControlTune: {e}")
 
 
+def _resolve_platform(_params) -> str:
+  bundle = _params.get("CarPlatformBundle")
+  if isinstance(bundle, dict) and bundle.get("platform"):
+    return str(bundle["platform"])
+
+  CP_bytes = _params.get("CarParamsPersistent")
+  if CP_bytes is None:
+    return ""
+  from openpilot.cereal import messaging  # lazy: avoids heavy import at module level
+  from opendbc.car.structs import car
+  return str(messaging.log_from_bytes(CP_bytes, car.CarParams).carFingerprint)
+
+
+def _migrate_preap_auto_lane_change(_params):
+  # Pre-AP used to ignore AutoLaneChangeTimer. Return a value saved back then to
+  # Nudge once, so an update cannot turn on hands-off lane changes by itself.
+  if _params.get("PreapAutoLaneChangeMigrated") == PREAP_AUTO_LANE_CHANGE_MIGRATION_VERSION:
+    return
+  try:
+    if _params.get("AutoLaneChangeTimer", return_default=True) != 0:
+      platform = _resolve_platform(_params)
+      if not platform:
+        return  # car unknown, try again on the next boot
+      if platform == "TESLA_MODEL_S_PREAP":
+        _params.put("AutoLaneChangeTimer", 0, block=True)
+        cloudlog.info("params_migration: AutoLaneChangeTimer returned to Nudge for Pre-AP")
+    _params.put("PreapAutoLaneChangeMigrated", PREAP_AUTO_LANE_CHANGE_MIGRATION_VERSION, block=True)
+  except Exception as e:
+    cloudlog.exception(f"Error migrating AutoLaneChangeTimer: {e}")
+
+
 def run_migration(_params):
   # migrate OnroadScreenOffBrightness
   if _params.get("OnroadScreenOffBrightnessMigrated") != ONROAD_BRIGHTNESS_MIGRATION_VERSION:
@@ -168,3 +200,5 @@ def run_migration(_params):
   _migrate_model_bundle_slots(_params)
 
   _migrate_torque_control_tune(_params)
+
+  _migrate_preap_auto_lane_change(_params)

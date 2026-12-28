@@ -77,8 +77,8 @@ class DesireHelper:
     self.alc = AutoLaneChangeController(self)
     self.lane_turn_controller = LaneTurnController(self)
     self.lane_turn_direction = TurnDirection.none
-    # nap-dev lane change for the Pre-AP car, sunnypilot auto lane change for
-    # everything else.
+    # Pre-AP drives its own indicator, so it keeps a stalk-latched state machine
+    # and takes only the start decision from sunnypilot's auto lane change.
     self._preap = CP is not None and CP.carFingerprint == "TESLA_MODEL_S_PREAP"
     self._cooperative = self._preap and preap_cooperative_steering(CP)
     self.turn_frames = 0
@@ -95,7 +95,7 @@ class DesireHelper:
     self.queued_changes = 0
     self.lane_changes_remaining = 0
 
-  def _update_preap(self, carstate, lateral_active, lane_change_prob):
+  def _update_preap(self, carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -119,7 +119,7 @@ class DesireHelper:
     else:
       same_direction_tap, opposite_direction_tap = False, False
 
-    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
+    if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self._reset()
     else:
       just_cancelled = False
@@ -156,6 +156,11 @@ class DesireHelper:
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
 
+        edge_detected = ((left_edge_detected and self.lane_change_direction == LaneChangeDirection.left) or
+                         (right_edge_detected and self.lane_change_direction == LaneChangeDirection.right))
+
+        self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied)
+
         # A blocked or wrong-direction press is spent, not deferred consent.
         if carstate.steeringPressed:
           self._nudge_released = False
@@ -166,10 +171,10 @@ class DesireHelper:
 
         if below_lane_change_speed:
           self._reset()
-        elif torque_applied and not blindspot_detected:
+        elif (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked:
           self.lane_change_state = LaneChangeState.laneChangeStarting
         elif self.arm_timer > LANE_CHANGE_ARM_TIME:
-          # Window expired with no wheel nudge — cancel everything.
+          # Window expired without starting — cancel everything.
           self._reset()
 
       # LaneChangeState.laneChangeStarting
@@ -191,7 +196,8 @@ class DesireHelper:
           self.queued_changes = max(self.queued_changes - 1, 0)
           if self.queued_changes > 0:
             # More queued: keep the same direction and signal on, re-arm a fresh
-            # window and wait for the next wheel nudge.
+            # window and wait for the next wheel nudge. The auto timer only
+            # starts the first change.
             self.lane_change_state = LaneChangeState.preLaneChange
             self.lane_change_ll_prob = 1.0
             self.arm_timer = 0.0
@@ -302,7 +308,7 @@ class DesireHelper:
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
 
     if self._preap:
-      self._update_preap(carstate, lateral_active, lane_change_prob)
+      self._update_preap(carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected)
     else:
       self._update_sp(carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected)
 

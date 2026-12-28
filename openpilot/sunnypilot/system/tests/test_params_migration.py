@@ -7,10 +7,11 @@ See the LICENSE.md file in the root directory for more details.
 
 from pathlib import Path
 
+from opendbc.car.structs import car
 from openpilot.common.params import ParamKeyFlag, Params
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.system.params_migration import TORQUE_CONTROL_TUNE_MIGRATION_VERSION, _migrate_model_bundle_slots, \
-  _migrate_torque_control_tune, clear_conflicting_preap_steering
+  _migrate_preap_auto_lane_change, _migrate_torque_control_tune, clear_conflicting_preap_steering
 
 
 class TestPreapSteeringMigration(OpenpilotTestCase):
@@ -25,6 +26,42 @@ class TestPreapSteeringMigration(OpenpilotTestCase):
       params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
       assert not pause.exists()
       assert params.get_bool("TeslaPreapCooperativeSteering") == expected
+
+
+class TestPreapAutoLaneChangeMigration(OpenpilotTestCase):
+  def _params(self, timer, platform):
+    params = Params()
+    params.put("AutoLaneChangeTimer", timer, block=True)
+    if platform:
+      params.put("CarPlatformBundle", {"platform": platform}, block=True)
+    _migrate_preap_auto_lane_change(params)
+    return params
+
+  def test_saved_value_returns_to_nudge_once(self):
+    for timer in (-1, 1, 5):
+      params = self._params(timer, "TESLA_MODEL_S_PREAP")
+      assert params.get("AutoLaneChangeTimer") == 0
+      params.put("AutoLaneChangeTimer", timer, block=True)
+      _migrate_preap_auto_lane_change(params)
+      assert params.get("AutoLaneChangeTimer") == timer
+      params.remove("PreapAutoLaneChangeMigrated")
+
+  def test_fingerprinted_car_without_bundle(self):
+    params = Params()
+    params.put("CarParamsPersistent", car.CarParams.new_message(carFingerprint="TESLA_MODEL_S_PREAP").to_bytes(), block=True)
+    params.put("AutoLaneChangeTimer", 3, block=True)
+    _migrate_preap_auto_lane_change(params)
+    assert params.get("AutoLaneChangeTimer") == 0
+
+  def test_other_cars_keep_their_setting(self):
+    assert self._params(3, "TESLA_MODEL_3").get("AutoLaneChangeTimer") == 3
+
+  def test_unknown_car_is_checked_again_later(self):
+    params = self._params(3, None)
+    assert params.get("AutoLaneChangeTimer") == 3
+    params.put("CarPlatformBundle", {"platform": "TESLA_MODEL_S_PREAP"}, block=True)
+    _migrate_preap_auto_lane_change(params)
+    assert params.get("AutoLaneChangeTimer") == 0
 
 
 class TestModelBundleSlotMigration(OpenpilotTestCase):

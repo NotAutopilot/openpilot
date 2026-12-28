@@ -31,6 +31,7 @@ class FakeCarState:
     self.leftBlindspot = left_blindspot
     self.rightBlindspot = right_blindspot
     self.turnSignalStalkState = lever
+    self.brakePressed = False
 
 
 def _tick(dh, cs, n=1, lane_change_prob=0.0):
