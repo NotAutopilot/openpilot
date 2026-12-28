@@ -2,7 +2,7 @@
 import time
 
 from openpilot.sunnypilot.system.controllers.input import ControllerInput
-from openpilot.sunnypilot.system.controllers.profiles import PROFILES
+from openpilot.sunnypilot.system.controllers.profiles import PROFILES, zero2_switch_keys
 
 ACTIONS = {"": "Unassigned", "bookmark": "Bookmark drive", "rainbow": "Toggle rainbow path", "signals": "Toggle turn signal display"}
 _VISUALS = {"rainbow": "RainbowMode", "signals": "ShowTurnSignals"}
@@ -25,9 +25,10 @@ class Controller:
     address = config.get("address")
     status = _dict(p.get("ControllerPairStatus"))
     connected = status.get("connected")
+    devices = _dict(p.get("ControllerDevices"))
     parked = p.get("IsOffroad")
     if (not p.get_bool("ControllersEnabled") or not isinstance(address, str) or
-        address not in _dict(p.get("ControllerDevices")) or not isinstance(connected, list) or address not in connected or
+        address not in devices or not isinstance(connected, list) or address not in connected or
         not isinstance(parked, bool)):
       self.context = None
       self.reader.close()
@@ -47,6 +48,8 @@ class Controller:
       self.reader.close()
       self.context = context
 
+    if profile == "zero2" and devices.get(address) == "Pro Controller":
+      learned = zero2_switch_keys(learned)
     presses = self.reader.poll(address, profile, learned)
     if not presses or len({press.button for press in presses}) != 1:
       return

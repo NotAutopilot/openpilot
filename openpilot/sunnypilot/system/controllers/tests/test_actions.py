@@ -59,3 +59,17 @@ def test_unknown_binding_cannot_write_params(setup):
   data["ControllerConfig"]["profiles"][MAC]["bindings"]["A"] = "DoReboot"
   controller.step(10.)
   assert "DoReboot" not in data and "ControllerBookmark" not in data
+
+
+def test_preview_duplicate_and_disconnect():
+  from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
+  demo = DrivingPreview(metric=True)
+  demo.update(1., True, "UP")
+  demo.update(1., True, "UP")
+  demo.update(float("nan"), True, "DOWN")
+  assert demo.speed == "81 km/h"
+  demo.update(2., True, control="left")
+  demo.update(3., True, "L")
+  assert demo.lane.pending == "left"
+  demo.update(4., False, "DOWN")
+  assert demo.lane.pending is None and demo.signal is None and demo.speed == "81 km/h"

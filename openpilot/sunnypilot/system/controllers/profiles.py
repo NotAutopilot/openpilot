@@ -30,3 +30,11 @@ def default_buttons(profile: str) -> dict[str, str]:
   if profile in ("xbox", "ps4", "ps5"):
     buttons.update({"axis:2:1": "LT", "axis:5:1": "RT"})
   return buttons
+
+
+def zero2_switch_keys(learned: dict[str, str]) -> dict[str, str]:
+  """Switch-mode Zero 2 on AGNOS hid-generic. Preserve explicit calibration over defaults."""
+  keys = {f"key:{code}": name for code, name in (
+    (304, "B"), (305, "A"), (306, "Y"), (307, "X"), (308, "L"), (309, "R"), (312, "SELECT"), (313, "START"),
+  ) if name not in learned.values()}
+  return keys | learned

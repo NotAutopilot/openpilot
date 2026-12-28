@@ -120,3 +120,11 @@ def test_incomplete_report_expires(device):
   hid.time.monotonic.return_value = 101.1
   assert not device.poll(ADDRESS, "zero2")
   assert not device.connected
+
+
+def test_zero2_switch_mode_preserves_learning():
+  from openpilot.sunnypilot.system.controllers.profiles import zero2_switch_keys
+  keys = zero2_switch_keys({"axis:0:-1": "LEFT", "key:299": "R"})
+  assert keys["key:306"] == "Y" and keys["key:312"] == "SELECT"
+  assert keys["key:308"] == "L" and keys["key:299"] == "R" and "key:309" not in keys
+  assert keys["axis:0:-1"] == "LEFT"

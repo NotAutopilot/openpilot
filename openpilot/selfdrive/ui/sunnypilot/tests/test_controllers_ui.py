@@ -115,6 +115,7 @@ class TestControllersUI(OpenpilotTestCase):
     params["ControllerDevices"] = {}
     tap(layout, "row-pair")
     assert params["ControllerPairRequest"]["action"] == "scan"
+    assert 54 < params["ControllerPairRequest"]["expires_at"] - time.monotonic() <= 55
     params["ControllerPairStatus"] = {"state": "scanning", "devices": {PAD: "Zero 2"}}
     tap(layout, "row-" + PAD)
     request = params["ControllerPairRequest"]
@@ -140,3 +141,38 @@ class TestControllersUI(OpenpilotTestCase):
     layout._assign("bookmark")
     assert not layout.params["ControllerConfig"]
     assert layout.page == "home"
+
+  def test_parked_preview_isolated_from_live_actions(self, layout):
+    params = layout.params
+    params["ControllerDevices"][PAD] = "Pro Controller"
+    params["ControllerPairStatus"] = {"connected": [PAD]}
+    tap(layout, "row-" + PAD)
+    tap(layout, "row-zero2")
+    assert layout.bindings == {"Y": "bookmark", "X": "signals", "SELECT": "rainbow"}
+    tap(layout, "options")
+    tap(layout, "row-preview")
+    before = deepcopy(params)
+
+    def press(button):
+      params["ControllerPress"] = {"button": button, "time": time.monotonic(), "address": PAD}
+      draw(layout)
+
+    press("UP")
+    draw(layout)
+    assert layout.preview.speed == "51 mph"
+    press("LEFT")
+    assert layout.preview.cruise.gap_seconds == 1.25
+    tap(layout, "left")
+    press("L")
+    assert layout.preview.lane.pending == "left"
+    tap(layout, "nudge")
+    assert layout.preview.message == "Confirmed left"
+    tap(layout, "left")
+    tap(layout, "right")
+    press("R")
+    press("B")
+    assert layout.preview.message == "Cancelled"
+    tap(layout, "back")
+    assert layout.preview is None
+    params.pop("ControllerPress")
+    assert params == before

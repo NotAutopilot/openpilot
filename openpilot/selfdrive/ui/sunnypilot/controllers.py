@@ -9,6 +9,7 @@ import raylib_nb as rl
 
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.controllers.actions import ACTIONS
+from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
 from openpilot.sunnypilot.system.controllers.profiles import BUTTONS, PROFILES, ZERO2_BUTTONS
 from openpilot.system.ui.lib.application import FontWeight, MousePos, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -41,6 +42,7 @@ class ControllersLayout(Widget):
   def __init__(self):
     super().__init__()
     self.params = ui_state.params
+    self.preview: DrivingPreview | None = None
     self.page = "home"
     self.offset = 0
     self.address = ""
@@ -63,7 +65,9 @@ class ControllersLayout(Widget):
     return True
 
   def _request(self, action: str, address: str = ""):
-    self.params.put("ControllerPairRequest", {"action": action, "address": address, "expires_at": time.monotonic() + 5}, block=True)
+    # Cold radio attachment and the parked BlueZ restart can both delay the first scan.
+    expiry = time.monotonic() + (55 if action == "scan" else 5)
+    self.params.put("ControllerPairRequest", {"action": action, "address": address, "expires_at": expiry}, block=True)
 
   def _goto(self, page: str):
     if self.page == "scan" and page != "scan":
@@ -71,6 +75,7 @@ class ControllersLayout(Widget):
     if self.testing:
       self.params.remove("ControllerTest")
       self.testing = ""
+    self.preview = DrivingPreview(bool(self.params.get_bool("IsMetric"))) if page == "preview" else None
     self.page, self.offset = page, 0
     self.last_press = time.monotonic()
     self.next_poll = 0.0
@@ -117,6 +122,8 @@ class ControllersLayout(Widget):
   def _reset(self, profile: str):
     self.profile, self.button = profile, "A"
     self.learned, self.bindings = {}, {}
+    if self.page == "choose" and profile == "zero2" and self.devices.get(self.address) == "Pro Controller":
+      self.bindings = {"Y": "bookmark", "X": "signals", "SELECT": "rainbow"}
     self._save()
 
   def _assign(self, action: str):
@@ -135,6 +142,12 @@ class ControllersLayout(Widget):
   def _read_press(self, now: float):
     event = self.params.get("ControllerPress") or {}
     stamp = event.get("time", 0)
+    if self.preview is not None:
+      fresh = event.get("address") == self.address and self.last_press < stamp <= now and now - stamp <= 0.25
+      if fresh:
+        self.last_press = stamp
+      self._preview_step(now, button=event.get("button", "") if fresh else "")
+      return
     if event.get("address") != self.address or not self.last_press < stamp <= now or now - stamp > 1:
       return
     self.last_press = stamp
@@ -153,7 +166,7 @@ class ControllersLayout(Widget):
     now = time.monotonic()
     if now < self.next_poll:
       return
-    self.next_poll = now + (0.05 if self.page == "map" else 0.25)
+    self.next_poll = now + (0.05 if self.page in ("map", "preview") else 0.25)
     self.on = self.params.get_bool("ControllersEnabled")
     self.status = self.params.get("ControllerPairStatus") or {}
     self.devices = self.params.get("ControllerDevices") or {}
@@ -162,7 +175,7 @@ class ControllersLayout(Widget):
       self._goto("home")
     if self.page != "home" and (not self.on or (self.page != "scan" and self.address not in self.devices)):
       self._goto("home")
-    if self.page == "map":
+    if self.page in ("map", "preview"):
       if self.testing and now >= self.until:
         self._goto("map")
       else:
@@ -258,6 +271,30 @@ class ControllersLayout(Widget):
       return "Create"
     return PS4_LABELS.get(key, key) if self.profile in ("ps4", "ps5") else key
 
+  def _preview_step(self, now, button="", control=""):
+    if self.preview is not None and parked():
+      connected = self.address == self.active and self.address in self.status.get("connected", [])
+      self.preview.update(now, connected, button, control)
+
+  def _render_preview(self):
+    demo = self.preview
+    if demo is None:
+      return
+    self._header(tr("Driving preview"), partial(self._goto, "options"))
+    self._text(tr("Simulation only"), self._box(397, 5, 131, 40), 15, ACCENT)
+    for x, label, value in [(8, tr("Up / down"), demo.speed), (183, tr("Left / right"), f"{demo.cruise.gap_seconds:.2f} s"),
+                            (358, tr("A • Personality"), demo.cruise.personality_name.title())]:
+      self._text(label, self._box(x, 46, 170, 22), 14)
+      self._text(value, self._box(x, 68, 170, 33), 23, ACCENT)
+    for i, (key, name, selected) in enumerate([
+      ("left", tr("Signal left"), demo.signal == "left"), ("right", tr("Signal right"), demo.signal == "right"),
+      ("blindspot", tr("Blind spot"), demo.blocked), ("nudge", tr("Nudge"), False),
+    ]):
+      self._button(key, name, self._box(8 + i * 131, 110, 126, 42),
+                   lambda key=key: self._preview_step(time.monotonic(), control=key), ACTIVE if selected else PANEL)
+    self._text(demo.message, self._box(8, 157, 520, 39), 20, ACCENT)
+    self._text(tr("L / R request a lane change   •   B cancels"), self._box(8, 198, 520, 34), 16)
+
   def _map(self):
     self._header(PROFILES[self.profile], partial(self._goto, "home"))
     if not self.testing:
@@ -314,6 +351,8 @@ class ControllersLayout(Widget):
       self._scan_list()
     elif self.page == "map":
       self._map()
+    elif self.page == "preview":
+      self._render_preview()
     elif self.page == "assign":
       self._header(tr("Assign {}").format(self._label(self.button)), partial(self._goto, "map"))
       self._rows([(key, name, partial(self._assign, key), key == self.bindings.get(self.button, "")) for key, name in ACTIONS.items()])
@@ -324,7 +363,8 @@ class ControllersLayout(Widget):
     elif self.page == "options":
       self._header(tr("Controller options"), partial(self._goto, "map"))
       self._rows([(key, label, partial(self._goto, key), False) for key, label in
-                  (("profiles", tr("Change layout")), ("reset", tr("Reset assignments")), ("forget", tr("Forget controller")))])
+                  (("preview", tr("Driving preview")), ("profiles", tr("Change layout")), ("reset", tr("Reset assignments")),
+                   ("forget", tr("Forget controller")))])
     elif self.page in ("reset", "forget"):
       self._header(tr("Confirm"), partial(self._goto, "options"))
       forget = self.page == "forget"
