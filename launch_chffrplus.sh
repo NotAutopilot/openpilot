@@ -83,6 +83,9 @@ function launch {
     # with Jetlink on, draw nothing from its USB-C port from boot
     sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &
     agnos_init
+    if [[ -f /data/params/d/ControllersEnabled && $(< /data/params/d/ControllersEnabled) == 1 ]]; then
+      sudo -n timeout 8 bash "$DIR/openpilot/sunnypilot/system/ble/setup_hid.sh" || echo "Bluetooth HID setup deferred"
+    fi
   fi
 
   # write tmux scrollback to a file

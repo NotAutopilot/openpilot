@@ -467,3 +467,43 @@ class TestGate(OpenpilotTestCase):
           return get(key)
         params.get = racing_get  # type: ignore[method-assign]
         assert bluetooth_ready(False, cast(Params, params), cast(car.CarParams, None)), (new, reads)
+
+
+class TestHidSetup(OpenpilotTestCase):
+  def test_wait_for_park_and_retry_without_blocking(self, mocker):
+    daemon, params, bt = make_daemon(mocker, ControllersEnabled=True)
+    mocker.patch.object(bm, "AGNOS", True)
+    launch = mocker.patch.object(bm.subprocess, "Popen")
+    bt.ready = True
+    daemon.step(1.)
+    launch.assert_not_called()
+    params.data["ControllerSetupAllowed"] = True
+    daemon.step(2.)
+    assert launch.call_args.args[0][-1] == "--activate"
+    assert bt.hid_configuring
+    launch.return_value.poll.side_effect = [None, 1, 0]
+    daemon.step(3.)
+    daemon.step(4.)
+    launch.assert_called_once()
+    assert not bt.hid_configuring and bt.hid_failed
+    daemon.step(33.)
+    daemon.step(34.)
+    assert not bt.hid_configuring and not bt.hid_failed
+    daemon.step(90.)
+    assert launch.call_count == 2
+    bt.ready = False
+    daemon.step(91.)
+    bt.ready = True
+    daemon.step(92.)
+    assert launch.call_count == 3
+
+  def test_hold_scan_until_radio_configured(self, mocker):
+    manager, bus = make_ready(mocker)
+    assert bus.params is not None
+    bus.params.data.update(ControllersEnabled=True, ControllerSetupAllowed=True, IsOffroad=True, ControllerPairRequest={"action": "scan"})
+    manager.hid_configuring = True
+    manager._reconcile()
+    assert "StartDiscovery" not in bus.calls() and "ControllerPairRequest" in bus.params.data
+    manager.hid_configuring = False
+    manager._reconcile()
+    assert "StartDiscovery" in bus.calls() and "ControllerPairRequest" not in bus.params.data

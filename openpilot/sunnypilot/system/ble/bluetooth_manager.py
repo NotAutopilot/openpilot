@@ -6,14 +6,17 @@ See the LICENSE.md file in the root directory for more details.
 """
 import selectors
 import signal
+import subprocess
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from jeepney import DBusAddress, HeaderFields, Message, MessageFlag, MessageType, new_error, new_method_call, new_method_return, new_signal
 from jeepney.io.threading import open_dbus_connection
 from jeepney.wrappers import Properties
 
+from openpilot.common.hardware import AGNOS
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.ble.controllers import AGENT_IFACE, AGENT_PATH, ControllerPairing
@@ -88,6 +91,8 @@ class BluetoothManager:
     self._params = Params()
     self.controllers = ControllerPairing(self._params, self._call, self._send)
     self.phones_enabled = True
+    self.hid_configuring = False
+    self.hid_failed = False
     self._advertising = False
     self._conn = None
     self._enabled = False
@@ -261,6 +266,10 @@ class BluetoothManager:
         self._params.put_bool("BluetoothEnabled", False)
       return
 
+    # Setup can restart bluetoothd or briefly power off the adapter. Do not
+    # undo that transition or consume the pending scan before it completes.
+    if self.hid_configuring:
+      return
     reply = self._call(new_method_call(DBusAddress("/", BLUEZ, OBJECT_MANAGER_IFACE), "GetManagedObjects"))
     if reply is None:
       # Keep the adapter for teardown but stop reporting inputs as authenticated without a live BlueZ snapshot.
@@ -293,7 +302,10 @@ class BluetoothManager:
       # while a phone is connected, single-role controllers may pause advertising without losing the app.
       if (_prop(ifaces, ADAPTER_IFACE, "Powered") and not _prop(ifaces, ADAPTER_IFACE, "Pairable", True) and
           (not self.phones_enabled or self._connected or _prop(ifaces, ADVERTISING_MANAGER_IFACE, "ActiveInstances", 0) >= 1)):
-        self.controllers.reconcile(adapter, objects, time.monotonic())
+        if self.hid_failed:
+          self.controllers.unavailable()
+        else:
+          self.controllers.reconcile(adapter, objects, time.monotonic())
         return
       cloudlog.warning(f"bluetooth: lost {adapter}, setting up again")
 
@@ -414,6 +426,9 @@ class Daemon:
     self._status: dict | None = None
     self._retry_at: float | None = None
     self._retry_delay = ENABLE_RETRY_AFTER
+    self._hid_setup: subprocess.Popen | None = None
+    self._hid_ready = False
+    self._hid_retry_at = 0.
 
   def new_manager(self) -> BluetoothManager:
     self.bt = BluetoothManager(
@@ -458,6 +473,28 @@ class Daemon:
     except Exception:
       cloudlog.exception("bluetooth: tick failed")
 
+  def _configure_hid(self, now: float, enabled: bool):
+    # Only the manager has a live ignition reading. Never restart BlueZ from
+    # the launcher based on parameters left over from the previous drive.
+    if self._hid_setup is not None:
+      result = self._hid_setup.poll()
+      if result is None:
+        return
+      self._hid_setup = None
+      self._hid_ready = result == 0
+      if result:
+        cloudlog.warning(f"bluetooth: HID setup exited with {result}")
+    if not enabled or not self.bt.ready:
+      self._hid_ready = False
+      return
+    if self._hid_ready or now < self._hid_retry_at or not self._params.get_bool("ControllerSetupAllowed"):
+      return
+    self._hid_retry_at = now + 30.
+    try:
+      self._hid_setup = subprocess.Popen(["sudo", "-n", "timeout", "25", "bash", str(Path(__file__).with_name("setup_hid.sh")), "--activate"])
+    except OSError:
+      cloudlog.exception("bluetooth: HID setup could not start")
+
   def step(self, now: float):
     params, bt, window = self._params, self.bt, self._window
     allowed = params.get_bool("BluetoothAllowed")
@@ -494,8 +531,13 @@ class Daemon:
 
     phones = grant_count()
     bt.phones_enabled = allowed and (window.active or phones >= 1)
-    enabled = bt.phones_enabled or params.get_bool("ControllersEnabled")
+    controllers_enabled = params.get_bool("ControllersEnabled")
+    enabled = bt.phones_enabled or controllers_enabled
     bt.set_enabled(enabled)
+    if AGNOS:
+      self._configure_hid(now, controllers_enabled)
+      bt.hid_configuring = self._hid_setup is not None
+      bt.hid_failed = controllers_enabled and not self._hid_ready and params.get_bool("ControllerSetupAllowed")
     if not enabled or bt.ready:
       self._retry_at = None
       self._retry_delay = ENABLE_RETRY_AFTER
