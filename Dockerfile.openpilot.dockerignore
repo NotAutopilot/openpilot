@@ -25,6 +25,8 @@
 **/build
 **/dist
 **/obj
+# Panda writes the firmware version here while loading SConscript.
+!panda/board/obj/.placeholder
 **/*.egg-info
 **/*.pyc
 **/*.pyo
