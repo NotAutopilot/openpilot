@@ -1,7 +1,7 @@
 """In-memory controller demonstration. Inputs and results stay on the parked settings page."""
 import math
 
-from openpilot.sunnypilot.system.controllers.preview.lane import LaneFrame, LanePreview
+from openpilot.sunnypilot.system.controllers.preview.lane import DIRECTIONS, LaneFrame, LanePreview
 from openpilot.sunnypilot.system.controllers.preview.longitudinal import MPH_TO_KPH, LongitudinalState, apply_button
 
 
@@ -10,9 +10,12 @@ class DrivingPreview:
     self.cruise = LongitudinalState(80. if metric else 50 * MPH_TO_KPH, metric=metric)
     self.lane = LanePreview()
     self._last_time = -math.inf
-    self.signal = None
     self.blocked = False
-    self.message = "Select a signal, then press L or R"
+    self.message = "Press L or R to signal after 2 s"
+
+  @property
+  def signal(self):
+    return self.lane.signal
 
   @property
   def speed(self):
@@ -22,11 +25,7 @@ class DrivingPreview:
     if not math.isfinite(now) or now <= self._last_time:
       return
     self._last_time = now
-    if not connected:
-      self.signal = None
-    elif control in ("left", "right"):
-      self.signal = None if self.signal == control else control
-    elif control == "blindspot":
+    if connected and control == "blindspot":
       self.blocked = not self.blocked
     if connected and button:
       self.cruise = apply_button(self.cruise, button)
@@ -34,11 +33,16 @@ class DrivingPreview:
     torque = 0.
     if control == "nudge" and self.signal:
       torque = 2. if self.signal == "left" else -2.
-    frame = LaneFrame(now, self.cruise.speed_kph / 3.6, self.signal, torque, self.blocked, connected)
-    result = self.lane.step(frame, button)
+    frame = LaneFrame(now, self.cruise.speed_kph / 3.6, driver_torque=torque, blindspot=self.blocked, connected=connected)
+    result = self.lane.step(frame, control if control in DIRECTIONS else button)
     if not connected:
       self.message = "Controller disconnected"
+    elif self.signal:
+      self.message = f"Signaling {self.signal} • Nudge the wheel"
+    elif self.lane.pending:
+      seconds = math.ceil(self.lane.remaining(now) * 10) / 10
+      self.message = f"{self.lane.pending.title()} signal in {seconds:.1f} s"
     elif result != "idle":
       self.message = result.capitalize()
     elif control or self.message == "Controller disconnected":
-      self.message = f"Press {'L' if self.signal == 'left' else 'R'} to request" if self.signal else "Select a signal, then press L or R"
+      self.message = "Press L or R to signal after 2 s"

@@ -114,5 +114,5 @@ def test_auto_lane_change_has_no_controller_confirmation():
   assert helper.lane_change_state == LaneChangeState.laneChangeStarting
 
 
-def test_live_bindings_are_non_driving_only():
-  assert set(ACTIONS) == {"", "bookmark", "rainbow", "signals"}
+def test_live_bindings_include_signals_but_no_steering_or_speed_commands():
+  assert set(ACTIONS) == {"", "bookmark", "rainbow", "signals", "signal_left", "signal_right", "signal_cancel"}

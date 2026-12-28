@@ -30,6 +30,7 @@ ZERO2 = {
   "X": (236, 117), "Y": (197, 156), "A": (275, 156), "B": (236, 195),
   "SELECT": (136, 197), "START": (176, 197),
 }
+SIGNAL_BINDINGS = {"L": "signal_left", "R": "signal_right", "B": "signal_cancel"}
 PS4_LABELS = {"A": "Cross", "B": "Circle", "X": "Square", "Y": "Triangle", "SELECT": "Share", "START": "Options",
               "L": "L1", "R": "R1", "LT": "L2", "RT": "R2"}
 
@@ -49,6 +50,7 @@ class ControllersLayout(Widget):
     self.profile = "zero2"
     self.bindings: dict[str, str] = {}
     self.learned: dict[str, str] = {}
+    self.signal_action = ""
     self.button = "A"
     self.testing = ""
     self.until = self.last_press = self.next_poll = 0.0
@@ -126,7 +128,23 @@ class ControllersLayout(Widget):
       self.bindings = {"Y": "bookmark", "X": "signals", "SELECT": "rainbow"}
     self._save()
 
+  def _signal_options(self, action: str = ""):
+    self.signal_action = action
+    self._goto("turn_signals")
+
+  def _apply_signals(self):
+    if not parked():
+      return
+    if self.signal_action:
+      self.bindings[self.button] = self.signal_action
+    else:
+      self.bindings.update(SIGNAL_BINDINGS)
+    self._save()
+
   def _assign(self, action: str):
+    if action in SIGNAL_BINDINGS.values():
+      self._signal_options(action)
+      return
     if action:
       self.bindings[self.button] = action
     else:
@@ -276,6 +294,18 @@ class ControllersLayout(Widget):
       connected = self.address == self.active and self.address in self.status.get("connected", [])
       self.preview.update(now, connected, button, control)
 
+  def _render_signal_options(self):
+    self._header(tr("Turn signals"), partial(self._goto, "assign" if self.signal_action else "options"))
+    keys = " / ".join(self._label(key) for key in SIGNAL_BINDINGS)
+    label = (tr("Assign {} to {}").format(self._label(self.button), ACTIONS[self.signal_action]) if self.signal_action
+             else tr("Assign {}").format(keys))
+    self._text(tr("Pre-AP • Live turn signals"), self._box(8, 46, 520, 30), 19, ACCENT)
+    self._text(tr("Signal starts after 2 s. Nudge the wheel to change lanes."), self._box(8, 78, 520, 29), 16)
+    self._text(tr("Either signal button cancels a pending request."), self._box(8, 108, 520, 29), 16)
+    if not self.signal_action:
+      self._text(tr("{} = left / right / cancel").format(keys), self._box(8, 138, 520, 29), 16)
+    self._button("apply", label, self._box(46, 177, 444, 50), self._apply_signals, ACTIVE)
+
   def _render_preview(self):
     demo = self.preview
     if demo is None:
@@ -287,13 +317,14 @@ class ControllersLayout(Widget):
       self._text(label, self._box(x, 46, 170, 22), 14)
       self._text(value, self._box(x, 68, 170, 33), 23, ACCENT)
     for i, (key, name, selected) in enumerate([
-      ("left", tr("Signal left"), demo.signal == "left"), ("right", tr("Signal right"), demo.signal == "right"),
+      ("L", tr("Left"), demo.lane.pending == "left"), ("R", tr("Right"), demo.lane.pending == "right"),
       ("blindspot", tr("Blind spot"), demo.blocked), ("nudge", tr("Nudge"), False),
     ]):
       self._button(key, name, self._box(8 + i * 131, 110, 126, 42),
-                   lambda key=key: self._preview_step(time.monotonic(), control=key), ACTIVE if selected else PANEL)
+                   lambda key=key: self._preview_step(time.monotonic(), control=key),
+                   ACTIVE if selected else PANEL)
     self._text(demo.message, self._box(8, 157, 520, 39), 20, ACCENT)
-    self._text(tr("L / R request a lane change   •   B cancels"), self._box(8, 198, 520, 34), 16)
+    self._text(tr("Press either shoulder again or B to cancel"), self._box(8, 198, 520, 34), 16)
 
   def _map(self):
     self._header(PROFILES[self.profile], partial(self._goto, "home"))
@@ -360,8 +391,11 @@ class ControllersLayout(Widget):
       self._header(tr("Select layout") if self.page == "choose" else tr("Change and clear bindings"),
                    partial(self._goto, "home" if self.page == "choose" else "options"))
       self._rows([(key, label, partial(self._reset, key), False) for key, label in PROFILES.items()])
+    elif self.page == "turn_signals":
+      self._render_signal_options()
     elif self.page == "options":
       self._header(tr("Controller options"), partial(self._goto, "map"))
+      self._button("turn_signals", tr("Turn signals"), self._box(396, 5, 132, 40), self._signal_options, ACTIVE)
       self._rows([(key, label, partial(self._goto, key), False) for key, label in
                   (("preview", tr("Driving preview")), ("profiles", tr("Change layout")), ("reset", tr("Reset assignments")),
                    ("forget", tr("Forget controller")))])

@@ -1,4 +1,7 @@
 import math
+import time
+
+from openpilot.selfdrive.controls.lib.controller_signal import ControllerSignal
 
 from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.tesla.values import STEER_THRESHOLD
@@ -67,7 +70,9 @@ class DesireHelper:
 
     # Lever history is independent of lane-change state. Resetting it would
     # turn a held lever into a second tap.
+    self.controller = ControllerSignal()
     self.prev_turn_lever = 0
+    self.prev_lamp_lever = 0
     self._nudge_released = False
 
     # Includes the lane change currently armed or in progress.
@@ -95,7 +100,7 @@ class DesireHelper:
     self.queued_changes = 0
     self.lane_changes_remaining = 0
 
-  def _update_preap(self, carstate, lateral_active, lane_change_prob):
+  def _update_preap(self, carstate, lateral_active, lane_change_prob, controller_signal, now):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
@@ -112,6 +117,17 @@ class DesireHelper:
     right_tap = lever == 2 and self.prev_turn_lever != 2
     self.prev_turn_lever = lever
 
+    # Accessory requests own only their own arming window. A manual maneuver
+    # remains under the stalk and the existing steering confirmation rules.
+    was_signaling = self.controller.signaled_at is not None
+    side = self.controller.update(controller_signal, now, carstate, lateral_active and not below_lane_change_speed,
+                                  self.lane_change_state == LaneChangeState.off)
+    cancelled = was_signaling and self.controller.request is None
+    if cancelled:
+      self._reset()
+    echo_window = now < self.controller.ignore_lamp_until
+    matches_lever = (lever == 1 and carstate.leftBlinker) or (lever == 2 and carstate.rightBlinker)
+
     if self.lane_change_direction == LaneChangeDirection.left:
       same_direction_tap, opposite_direction_tap = left_tap, right_tap
     elif self.lane_change_direction == LaneChangeDirection.right:
@@ -122,7 +138,7 @@ class DesireHelper:
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX:
       self._reset()
     else:
-      just_cancelled = False
+      just_cancelled = cancelled and not lever
       if self.lane_change_state != LaneChangeState.off:
         # A deliberate countersteer withdraws the whole request, including
         # queued changes. The controller still yields as the model recenters.
@@ -137,15 +153,17 @@ class DesireHelper:
           self.queued_changes = min(self.queued_changes + 1, MAX_QUEUED_LANE_CHANGES)
 
       # LaneChangeState.off
-      if not just_cancelled and self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
+      manual_edge = (matches_lever and lever != self.prev_lamp_lever) if echo_window else not self.prev_one_blinker
+      manual = one_blinker and manual_edge and not below_lane_change_speed
+      if not just_cancelled and self.lane_change_state == LaneChangeState.off and (manual or side):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_ll_prob = 1.0
         # Initialize lane change direction to prevent UI alert flicker
-        self.lane_change_direction = self.get_lane_change_direction(carstate)
+        self.lane_change_direction = getattr(LaneChangeDirection, side) if side else self.get_lane_change_direction(carstate)
         # Start a fresh arming window. The first tap queues one change.
         self.arm_timer = 0.0
         self.queued_changes = 1
-        self._nudge_released = released
+        self._nudge_released = released and not side
 
       # LaneChangeState.preLaneChange
       elif self.lane_change_state == LaneChangeState.preLaneChange:
@@ -159,7 +177,7 @@ class DesireHelper:
         # A blocked or wrong-direction press is spent, not deferred consent.
         if carstate.steeringPressed:
           self._nudge_released = False
-        elif released:
+        elif released and (not was_signaling or self.controller.last_feedback is not None):
           self._nudge_released = True
 
         self.arm_timer += DT_MDL
@@ -200,6 +218,9 @@ class DesireHelper:
             # Nothing left — full reset so the toast clears and no ALC re-arms.
             self._reset()
 
+    if self.controller.signaled_at is not None and self.lane_change_state != LaneChangeState.preLaneChange:
+      self.controller.clear(now)
+
     # Retain the existing metadata even though the stock alert text no longer
     # displays the countdown or queue depth.
     if self.lane_change_state == LaneChangeState.preLaneChange:
@@ -214,6 +235,7 @@ class DesireHelper:
       self.lane_change_timer += DT_MDL
 
     self.prev_one_blinker = one_blinker
+    self.prev_lamp_lever = lever if matches_lever and one_blinker else 0
 
     self.desire = DESIRES[self.lane_change_direction][self.lane_change_state]
 
@@ -288,7 +310,8 @@ class DesireHelper:
       elif self.lane_change_direction == LaneChangeDirection.right:
         self.desire = log.Desire.laneChangeRight
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False,
+             *, controller_signal=None, now=None):
     self.alc.update_params()
     self.lane_turn_controller.update_params()
 
@@ -302,7 +325,10 @@ class DesireHelper:
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
 
     if self._preap:
-      self._update_preap(carstate, lateral_active, lane_change_prob)
+      now = time.monotonic() if now is None else now
+      self._update_preap(carstate, lateral_active, lane_change_prob, controller_signal, now)
+      if self.controller.signaled_at is not None or (now < self.controller.ignore_lamp_until and not carstate.turnSignalStalkState):
+        self.lane_turn_direction = TurnDirection.none
     else:
       self._update_sp(carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected)
 

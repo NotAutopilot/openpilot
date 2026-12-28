@@ -142,7 +142,7 @@ class TestControllersUI(OpenpilotTestCase):
     assert not layout.params["ControllerConfig"]
     assert layout.page == "home"
 
-  def test_parked_preview_isolated_from_live_actions(self, layout):
+  def test_parked_preview_isolated_from_live_actions(self, layout, mocker):
     params = layout.params
     params["ControllerDevices"][PAD] = "Pro Controller"
     params["ControllerPairStatus"] = {"connected": [PAD]}
@@ -162,17 +162,49 @@ class TestControllersUI(OpenpilotTestCase):
     assert layout.preview.speed == "51 mph"
     press("LEFT")
     assert layout.preview.cruise.gap_seconds == 1.25
-    tap(layout, "left")
-    press("L")
-    assert layout.preview.lane.pending == "left"
+    now = time.monotonic()
+    mocker.patch.object(ui, "time", SimpleNamespace(monotonic=lambda: now))
+    now += .1
+    params["ControllerPress"] = {"button": "L", "time": now, "address": PAD}
+    draw(layout)
+    assert layout.preview.lane.pending == "left" and layout.preview.signal is None
+    now += 2.1
+    draw(layout)
+    assert layout.preview.signal == "left"
+    mocker.patch.object(ui, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + 3))
+    now += .1
     tap(layout, "nudge")
     assert layout.preview.message == "Confirmed left"
-    tap(layout, "left")
-    tap(layout, "right")
-    press("R")
-    press("B")
+    tap(layout, "R")
+    tap(layout, "L")
     assert layout.preview.message == "Cancelled"
     tap(layout, "back")
     assert layout.preview is None
     params.pop("ControllerPress")
     assert params == before
+
+
+  def test_signal_preset_is_opt_in_and_preserves_other_assignments(self, layout):
+    params = layout.params
+    params["ControllerConfig"] = {"profiles": {PAD: {"profile": "zero2", "bindings": {"Y": "bookmark"},
+                                                    "learned": {"key:309": "R"}}}}
+    tap(layout, "row-" + PAD)
+    tap(layout, "options")
+    tap(layout, "turn_signals")
+    assert layout.bindings == {"Y": "bookmark"}
+    tap(layout, "back")
+    assert params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"Y": "bookmark"}
+    tap(layout, "turn_signals")
+    tap(layout, "apply")
+    entry = params["ControllerConfig"]["profiles"][PAD]
+    assert entry["bindings"] == {"Y": "bookmark", "L": "signal_left", "R": "signal_right", "B": "signal_cancel"}
+    assert entry["learned"] == {"key:309": "R"}
+
+  def test_individual_signal_assignment_requires_confirmation(self, layout):
+    tap(layout, "row-" + PAD)
+    tap(layout, "row-zero2")
+    tap(layout, "key-R")
+    layout._assign("signal_right")
+    assert layout.page == "turn_signals" and not layout.bindings
+    tap(layout, "apply")
+    assert layout.bindings == {"R": "signal_right"}

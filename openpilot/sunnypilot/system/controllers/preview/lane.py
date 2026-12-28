@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 # Mirror Pre-AP DesireHelper's arm window and minimum speed. Replay uses
 # driver torque samples after debouncing, as in Pre-AP carState.
+DELAY_SECONDS = 2.0
 ARM_SECONDS = 7.0
 MIN_SPEED_MPS = 20 * 0.44704
 TORQUE_THRESHOLD = 1.0
@@ -12,7 +13,7 @@ DIRECTIONS = {"L": "left", "R": "right"}
 
 @dataclass(frozen=True)
 class LaneFrame:
-  """Indicator is the physical signal direction. Blindspot refers to that side."""
+  """Indicator denotes an overriding physical stalk or hazards input."""
   now: float
   speed_mps: float
   indicator: str | None = None
@@ -23,16 +24,18 @@ class LaneFrame:
 
 
 class LanePreview:
-  """Allow one simulated request per signal, followed by a fresh driver nudge."""
+  """Simulate a delayed turn signal, then wait for a fresh wheel nudge."""
 
   def __init__(self):
     self.pending: str | None = None
-    self._deadline = 0.
+    self.signal: str | None = None
+    self._activate_at = 0.
     self._last_time = -math.inf
-    self._spent = False
+    self._released = False
 
   def _clear(self, reason: str) -> str:
-    self.pending = None
+    self.pending = self.signal = None
+    self._released = False
     return reason
 
   def step(self, frame: LaneFrame, button: str | None = None) -> str:
@@ -41,25 +44,14 @@ class LanePreview:
       return self._clear("blocked: stale frame")
     self._last_time = frame.now
     if not frame.connected or not frame.active:
-      self._spent = True
       return self._clear("blocked: disconnected" if not frame.connected else "blocked: inactive")
-    if frame.indicator is None:
-      self._spent = False
-    if button == "B":
-      return self._clear("cancelled")
-    if self.pending and frame.now >= self._deadline:
-      return self._clear("expired")
-
     request = DIRECTIONS.get(button)
-    if self.pending and request and request != self.pending:
+    if button == "B" or (self.pending and request):
       return self._clear("cancelled")
     direction = self.pending or request
-    if direction is None:
+    if not direction:
       return "idle"
-    if not self.pending and self._spent:
-      return "blocked: reset indicator"
-    self._spent = frame.indicator is not None
-    if frame.indicator != direction:
+    if frame.indicator is not None:
       return self._clear("blocked: indicator")
     if not math.isfinite(frame.speed_mps) or frame.speed_mps < MIN_SPEED_MPS:
       return self._clear("blocked: speed")
@@ -73,9 +65,19 @@ class LanePreview:
       if nudge:
         return "blocked: steering already applied"
       self.pending = direction
-      self._deadline = frame.now + ARM_SECONDS
-    elif nudge:
-      if (frame.driver_torque > 0) != (direction == "left"):
-        return self._clear("blocked: countersteer")
+      self._activate_at = frame.now + DELAY_SECONDS
+    if frame.now < self._activate_at:
+      return f"pending {direction}"
+    if frame.now >= self._activate_at + ARM_SECONDS:
+      return self._clear("expired")
+    if nudge and (frame.driver_torque > 0) != (direction == "left"):
+      return self._clear("blocked: countersteer")
+    self.signal = direction
+    if not nudge:
+      self._released = True
+    elif self._released:
       return self._clear(f"confirmed {direction}")
-    return f"pending {direction}"
+    return f"signaling {direction}"
+
+  def remaining(self, now: float) -> float:
+    return max(0., self._activate_at - now) if self.pending else 0.
