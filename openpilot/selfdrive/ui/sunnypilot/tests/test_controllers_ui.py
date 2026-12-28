@@ -1,0 +1,142 @@
+import time
+from copy import deepcopy
+from types import SimpleNamespace
+
+import raylib_nb as rl
+
+from openpilot.common.test import OpenpilotTestCase
+from openpilot.selfdrive.ui.sunnypilot import controllers as ui
+from openpilot.system.ui.lib.application import MousePos
+
+PAD = "00:11:22:33:44:55"
+
+
+class FakeParams(dict):
+  def put(self, key, value, block=False):
+    self[key] = deepcopy(value)
+
+  put_bool = put
+  get_bool = dict.get
+  remove = dict.pop
+
+
+def layout(mocker):
+  params = FakeParams(ControllersEnabled=True, ControllerDevices={PAD: "Zero 2"})
+  mocker.patch.object(ui, "ui_state", SimpleNamespace(params=params, ignition=False, started=False))
+  mocker.patch.object(ui.ControllersLayout, "_text")
+  mocker.patch.object(rl, "draw_line_ex")
+  mocker.patch.object(rl, "draw_rectangle_rec")
+  mocker.patch.object(rl, "draw_rectangle_rounded")
+  widget = ui.ControllersLayout()
+  widget.set_rect(rl.Rectangle(0, 0, 536, 240))
+  return widget
+
+
+def draw(widget):
+  widget.next_poll = 0
+  widget._update_state()
+  widget._render(widget.rect)
+  for rect, _ in widget.targets.values():
+    assert 0 <= rect.x < rect.x + rect.width <= widget.rect.width
+    assert 0 <= rect.y < rect.y + rect.height <= widget.rect.height
+
+
+def tap(widget, key):
+  draw(widget)
+  rect, _ = widget.targets[key]
+  pos = MousePos(rect.x + rect.width / 2, rect.y + rect.height / 2)
+  widget._handle_mouse_press(pos)
+  widget._handle_mouse_release(pos)
+
+
+class TestControllersUI(OpenpilotTestCase):
+  def test_profiles_and_assignments(self, layout):
+    for size in [(536, 240), (2160, 1080)]:
+      for profile in ui.PROFILES:
+        with self.subTest(size=size, profile=profile):
+          layout._goto("home")
+          layout.params["ControllerConfig"] = {}
+          self.check_profile(layout, size, profile)
+
+  def check_profile(self, layout, size, profile):
+    layout.set_rect(rl.Rectangle(0, 0, *size))
+    tap(layout, "row-" + PAD)
+    draw(layout)
+    if "row-" + profile not in layout.targets:
+      tap(layout, ui.tr("Next"))
+    tap(layout, "row-" + profile)
+    config = layout.params["ControllerConfig"]
+    assert config["address"] == PAD and config["profiles"][PAD]["profile"] == profile
+    draw(layout)
+    for button in ui.ZERO2_BUTTONS if profile == "zero2" else ui.BUTTONS:
+      tap(layout, "key-" + button)
+      assert layout.button == button
+
+    tap(layout, "key-L")
+    tap(layout, "assign")
+    action = next(key for key in ui.ACTIONS if key)
+    tap(layout, "row-" + action)
+    assert layout.params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"L": action}
+    tap(layout, "assign")
+    tap(layout, "row-")
+    assert not layout.params["ControllerConfig"]["profiles"][PAD]["bindings"]
+
+  def test_learn_test_and_reset(self, layout):
+    tap(layout, "row-" + PAD)
+    tap(layout, "row-zero2")
+    tap(layout, "key-L")
+    tap(layout, "learn")
+    event = {"raw": "key:222", "button": "B", "time": time.monotonic(), "address": "other"}
+    layout.params["ControllerPress"] = event
+    draw(layout)
+    assert not layout.learned
+    event["address"] = PAD
+    event["time"] = layout.last_press - 0.1
+    draw(layout)
+    assert not layout.learned
+    event["time"] = time.monotonic()
+    draw(layout)
+    assert layout.learned == {"key:222": "L"}
+    assert "ControllerTest" not in layout.params
+    tap(layout, "test")
+    event["time"] = time.monotonic()
+    draw(layout)
+    assert layout.button == "B" and set(layout.targets) == {"back", "stop"}
+    layout.until = time.monotonic() - 1
+    draw(layout)
+    assert "ControllerTest" not in layout.params
+    tap(layout, "options")
+    tap(layout, "row-reset")
+    tap(layout, "confirm")
+    assert layout.params["ControllerConfig"]["profiles"][PAD] == {"profile": "zero2", "bindings": {}, "learned": {}}
+
+  def test_pairing_and_ignition(self, layout, mocker):
+    params = layout.params
+    params["ControllerDevices"] = {}
+    tap(layout, "row-pair")
+    assert params["ControllerPairRequest"]["action"] == "scan"
+    params["ControllerPairStatus"] = {"state": "scanning", "devices": {PAD: "Zero 2"}}
+    tap(layout, "row-" + PAD)
+    request = params["ControllerPairRequest"]
+    assert request["action"] == "pair" and request["address"] == PAD
+    assert 4 < request["expires_at"] - time.monotonic() <= 5
+    params["ControllerPairStatus"] = {"state": "confirming"}
+    draw(layout)
+    assert set(layout.targets) == {"back"}
+    assert any(call.args[0] == ui.tr("Press A on the controller") for call in layout._text.call_args_list)
+    mocker.patch.object(ui.gui_app, "get_active_widget", return_value=layout)
+    pop = mocker.patch.object(ui.gui_app, "pop_widget", side_effect=layout.hide_event)
+    ui.ui_state.ignition = True
+    draw(layout)
+    pop.assert_called_once()
+    assert params["ControllerPairRequest"]["action"] == "cancel"
+    assert not layout.targets
+
+  def test_forgotten_device_cannot_be_reactivated(self, layout):
+    tap(layout, "row-" + PAD)
+    tap(layout, "row-zero2")
+    layout.params["ControllerDevices"] = {}
+    layout.params["ControllerConfig"] = {}
+    layout._assign("bookmark")
+    assert not layout.params["ControllerConfig"]
+    assert layout.page == "home"

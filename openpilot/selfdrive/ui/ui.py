@@ -41,15 +41,19 @@ def main():
   sys.setswitchinterval(0.001)
 
   gui_app.init_window("UI")
-  if BIG_UI:
-    MainLayout()
-  else:
-    MiciMainLayout()
+  layout = MainLayout() if BIG_UI else MiciMainLayout()
+  last_bookmark = time.monotonic()
 
   pm = messaging.PubMaster(['uiDebug'])
   for should_render, frame_time, cpu_time in gui_app.render():
     extra_start = time.monotonic()
     ui_state.update()
+    if ui_state.started and ui_state.params.get_bool("ControllersEnabled"):
+      request = ui_state.params.get("ControllerBookmark")
+      stamp = request.get("time") if isinstance(request, dict) else None
+      if isinstance(stamp, int | float) and stamp > last_bookmark and 0 <= time.monotonic() - stamp < 0.5:
+        last_bookmark = stamp
+        layout._on_bookmark_clicked()
 
     if should_render:
       # reaffine after power save offlines our core

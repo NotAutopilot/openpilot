@@ -139,6 +139,7 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
+  setup_allowed = False
 
   while True:
     sm.update(1000)
@@ -153,6 +154,13 @@ def manager_thread() -> None:
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'] if ps.pandaType != log.PandaState.PandaType.unknown)
     if ignition and not ignition_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+
+    # Ignition can precede deviceState.started. Require a live board for controller enrollment.
+    board_present = any(ps.pandaType != log.PandaState.PandaType.unknown for ps in sm['pandaStates'])
+    allow_setup = not started and not ignition and board_present and sm.alive['pandaStates'] and sm.alive['deviceState']
+    if allow_setup != setup_allowed:
+      params.put_bool("ControllerSetupAllowed", allow_setup, block=True)
+      setup_allowed = allow_setup
 
     # update offroad state for services that don't subscribe to deviceState
     if started != started_prev:

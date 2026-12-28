@@ -16,6 +16,7 @@ from jeepney.wrappers import Properties
 
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.system.ble.controllers import AGENT_IFACE, AGENT_PATH, ControllerPairing
 from openpilot.sunnypilot.system.ble.session import Engine
 from openpilot.sunnypilot.system.ble.telemetry import CerealTelemetryWorker, TelemetryHub
 from openpilot.sunnypilot.system.ble.connect_phone import REQUEST_KEY, STATUS_KEY, WINDOW_KEY, ConnectPhoneWindow, grant_count
@@ -85,6 +86,9 @@ class BluetoothManager:
     self._wakeup_fd = wakeup_fd
     self._on_wakeup = on_wakeup
     self._params = Params()
+    self.controllers = ControllerPairing(self._params, self._call, self._send)
+    self.phones_enabled = True
+    self._advertising = False
     self._conn = None
     self._enabled = False
     self._exit = False
@@ -135,7 +139,7 @@ class BluetoothManager:
     try:
       while not self._exit:
         self._tick() # tick before reconcile so the first tick is not delayed by a slow bluetoothd
-        if time.monotonic() - self._last_reconcile >= RECONCILE_PERIOD:
+        if self.controllers.poll_confirmation(time.monotonic()) or time.monotonic() - self._last_reconcile >= RECONCILE_PERIOD:
           self._last_reconcile = time.monotonic()
           self._reconcile()
         self._wait_and_dispatch()
@@ -157,10 +161,12 @@ class BluetoothManager:
     if self._exit:
       return
 
+    # evdev drops stale input, so poll faster than the BlueZ snapshot during enrollment.
+    timeout = 0.05 if self.controllers.confirming else RECONCILE_PERIOD
     entries = self._stream_fds() if self._stream_fds is not None else []
     if not entries and self._wakeup_fd is None:
       try:
-        self._dispatch(self._bus.receive(timeout=RECONCILE_PERIOD))
+        self._dispatch(self._bus.receive(timeout=timeout))
       except TimeoutError:
         pass
       return
@@ -179,7 +185,7 @@ class BluetoothManager:
           sel.register(fd, events, data="stream")
         except (OSError, ValueError):
           pass
-      ready = sel.select(timeout=RECONCILE_PERIOD)
+      ready = sel.select(timeout=timeout)
       for key, mask in ready:
         if key.data == "dbus":
           while not self._exit:
@@ -251,16 +257,18 @@ class BluetoothManager:
       self._teardown()
       self._set_connected(frozenset())
       # otherwise the firmware stays loaded with the radio off: a cold start takes 4 s, and 25 s when its download hangs
-      if not self._params.get_bool("BluetoothAllowed") and self._params.get_bool("BluetoothEnabled"):
+      if not self._params.get_bool("BluetoothAllowed") and not self._params.get_bool("ControllersEnabled") and self._params.get_bool("BluetoothEnabled"):
         self._params.put_bool("BluetoothEnabled", False)
       return
 
     reply = self._call(new_method_call(DBusAddress("/", BLUEZ, OBJECT_MANAGER_IFACE), "GetManagedObjects"))
     if reply is None:
-      # no answer says nothing about the adapter: forgetting it here would make the teardown skip the power-off
+      # Keep the adapter for teardown but stop reporting inputs as authenticated without a live BlueZ snapshot.
+      self.controllers.unavailable()
       return
     objects = reply[0]
-    self._set_connected(frozenset(path for path, ifaces in objects.items() if _prop(ifaces, DEVICE_IFACE, "Connected")))
+    self._set_connected(frozenset(path for path, ifaces in objects.items()
+                                  if _prop(ifaces, DEVICE_IFACE, "Connected") and not self.controllers.owns(path, ifaces)))
     adapter = next((path for path, ifaces in objects.items() if GATT_MANAGER_IFACE in ifaces and ADVERTISING_MANAGER_IFACE in ifaces), None)
 
     if self._connected and self._has_active_session is not None and not self._has_active_session():
@@ -276,12 +284,16 @@ class BluetoothManager:
     else:
       self._stale_connected_since = None
 
-    if self._ready and adapter == self._adapter and self._owner == self._setup_owner:
+    if self._adapter and (adapter != self._adapter or self._owner != self._setup_owner):
+      self.controllers.reset(self._adapter)
+
+    if self._ready and adapter == self._adapter and self._owner == self._setup_owner and self.phones_enabled == self._advertising:
       ifaces = objects[adapter]
       # a restarted bluetoothd keeps the adapter powered but has no advertisement;
       # while a phone is connected, single-role controllers may pause advertising without losing the app.
       if (_prop(ifaces, ADAPTER_IFACE, "Powered") and not _prop(ifaces, ADAPTER_IFACE, "Pairable", True) and
-          (self._connected or _prop(ifaces, ADVERTISING_MANAGER_IFACE, "ActiveInstances", 0) >= 1)):
+          (not self.phones_enabled or self._connected or _prop(ifaces, ADVERTISING_MANAGER_IFACE, "ActiveInstances", 0) >= 1)):
+        self.controllers.reconcile(adapter, objects, time.monotonic())
         return
       cloudlog.warning(f"bluetooth: lost {adapter}, setting up again")
 
@@ -290,16 +302,19 @@ class BluetoothManager:
     self._adapter = adapter
     if adapter is not None:
       self._setup(adapter, objects)
+    if not self._ready:
+      self.controllers.unavailable()
 
   def _setup(self, adapter: str, objects: dict):
     self._unregister(adapter)
     for path, ifaces in objects.items():
-      if _prop(ifaces, DEVICE_IFACE, "Connected"):
+      if _prop(ifaces, DEVICE_IFACE, "Connected") and not self.controllers.owns(path, ifaces):
         cloudlog.warning(f"bluetooth: disconnecting leftover {path} before setup")
         self._call(new_method_call(DBusAddress(path, BLUEZ, DEVICE_IFACE), "Disconnect"))
     adapter_address = DBusAddress(adapter, BLUEZ, ADAPTER_IFACE)
     props = Properties(adapter_address)
-    paired = [path for path, ifaces in objects.items() if _prop(ifaces, DEVICE_IFACE, "Paired")]
+    paired = [path for path, ifaces in objects.items()
+              if _prop(ifaces, DEVICE_IFACE, "Paired") and not self.controllers.owns(path, ifaces)]
     steps = (
       # never advertise while bondable: phones authenticate in the app layer
       ("Pairable", props.set("Pairable", "b", False)),
@@ -309,11 +324,14 @@ class BluetoothManager:
       *(("RemoveDevice", new_method_call(adapter_address, "RemoveDevice", "o", (path,))) for path in paired),
       # on the adapter, not the advertisement: this kernel always writes its own Flags field and would send a second one
       ("DiscoverableTimeout", props.set("DiscoverableTimeout", "u", 0)),
-      ("Discoverable", props.set("Discoverable", "b", True)),
-      ("RegisterApplication", new_method_call(DBusAddress(adapter, BLUEZ, GATT_MANAGER_IFACE), "RegisterApplication", "oa{sv}", (APP_PATH, {}))),
-      ("RegisterAdvertisement", new_method_call(DBusAddress(adapter, BLUEZ, ADVERTISING_MANAGER_IFACE), "RegisterAdvertisement", "oa{sv}",
-                                                (ADVERTISEMENT_PATH, {}))),
+      ("Discoverable", props.set("Discoverable", "b", self.phones_enabled)),
     )
+    if self.phones_enabled:
+      steps += (
+        ("RegisterApplication", new_method_call(DBusAddress(adapter, BLUEZ, GATT_MANAGER_IFACE), "RegisterApplication", "oa{sv}", (APP_PATH, {}))),
+        ("RegisterAdvertisement", new_method_call(DBusAddress(adapter, BLUEZ, ADVERTISING_MANAGER_IFACE), "RegisterAdvertisement", "oa{sv}",
+                                                  (ADVERTISEMENT_PATH, {}))),
+      )
     for step, msg in steps:
       failed = not self._exit and self._call(msg) is None
       if self._exit:
@@ -327,7 +345,8 @@ class BluetoothManager:
 
     self._failed_step = None
     self._ready = True
-    cloudlog.info(f"bluetooth: advertising on {adapter}")
+    self._advertising = self.phones_enabled
+    cloudlog.info(f"bluetooth: ready on {adapter}, advertising={self._advertising}")
 
   def _unregister(self, adapter: str):
     self._ready = False
@@ -338,6 +357,7 @@ class BluetoothManager:
     adapter, self._adapter = self._adapter, None
     if adapter is None:
       return
+    self.controllers.reset(adapter)
     self._unregister(adapter)
     props = Properties(DBusAddress(adapter, BLUEZ, ADAPTER_IFACE))
     # BlueZ stores Discoverable and applies it again to every new adapter
@@ -351,7 +371,9 @@ class BluetoothManager:
     fields = msg.header.fields
     target = (fields.get(HeaderFields.path), fields.get(HeaderFields.interface), fields.get(HeaderFields.member))
 
-    if target == (APP_PATH, OBJECT_MANAGER_IFACE, "GetManagedObjects"):
+    if target[:2] == (AGENT_PATH, AGENT_IFACE) and self._setup_owner and fields.get(HeaderFields.sender) == self._setup_owner:
+      reply = self.controllers.agent_reply(msg, time.monotonic())
+    elif target == (APP_PATH, OBJECT_MANAGER_IFACE, "GetManagedObjects"):
       reply = new_method_return(msg, "a{oa{sa{sv}}}", (GATT_OBJECTS,))
     elif target[1:] == (PROPERTIES_IFACE, "GetAll") and msg.body and msg.body[0] in OBJECTS.get(target[0], {}):
       reply = new_method_return(msg, "a{sv}", (OBJECTS[target[0]][msg.body[0]],))
@@ -410,7 +432,7 @@ class Daemon:
     # the gate stops this process with a window open only when Bluetooth was turned off
     self._window.cancel("bluetooth_off")
     self._params.put(WINDOW_KEY, self._window.state(), block=True)
-    if not self._params.get_bool("BluetoothAllowed"):
+    if not self._params.get_bool("BluetoothAllowed") and not self._params.get_bool("ControllersEnabled"):
       self._params.put_bool("BluetoothEnabled", False, block=True)
 
   def on_telemetry_wakeup(self):
@@ -471,7 +493,8 @@ class Daemon:
       self._telemetry_worker.stop()
 
     phones = grant_count()
-    enabled = allowed and (window.active or phones >= 1)
+    bt.phones_enabled = allowed and (window.active or phones >= 1)
+    enabled = bt.phones_enabled or params.get_bool("ControllersEnabled")
     bt.set_enabled(enabled)
     if not enabled or bt.ready:
       self._retry_at = None
@@ -492,7 +515,7 @@ class Daemon:
     if request is not None and params.get(REQUEST_KEY) == request:
       params.remove(REQUEST_KEY)
 
-    status = {"enabled": enabled, "connected": self._engine.connected(), "phones": phones}
+    status = {"enabled": bt.phones_enabled, "connected": self._engine.connected(), "phones": phones}
     if status != self._status:
       params.put(STATUS_KEY, status)
       self._status = status

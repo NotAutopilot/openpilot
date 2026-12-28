@@ -407,11 +407,16 @@ class TestRpcOverSession(OpenpilotTestCase):
 
   def test_params(self, mocker):
     h, phone = self.session(mocker)
-    assert phone.rpc("params.set", 0.0, {"values": {"CarParamsSP": "x"}})["result"] == {"ok": ["CarParamsSP"]}
-    got = phone.rpc("params.get", 0.0, {"keys": ["CarParamsSP", "SunnylinkTempFault"]})
-    assert got["result"] == {"values": {"CarParamsSP": "x", "SunnylinkTempFault": None}}
-    refused = phone.rpc("params.set", 0.0, {"values": {"CarParamsSP": "y", "BluetoothAllowed": False}})
-    assert refused["error"]["code"] == -32001 and h.params.data["CarParamsSP"] == "x"
+    h.params.known.add("IsMetric")
+    h.params.types["IsMetric"] = ParamKeyType.BOOL
+    assert phone.rpc("params.set", 0.0, {"values": {"IsMetric": True}})["result"] == {"ok": ["IsMetric"]}
+    got = phone.rpc("params.get", 0.0, {"keys": ["IsMetric", "SunnylinkTempFault"]})
+    assert got["result"] == {"values": {"IsMetric": True, "SunnylinkTempFault": None}}
+    for key in ("CarParamsSP", "BluetoothAllowed", "ControllerConfig", "ControllersEnabled", "IsOffroad", "IsEngaged", "NAPEnabled"):
+      h.params.known.add(key)
+      h.params.types[key] = ParamKeyType.BOOL
+      refused = phone.rpc("params.set", 0.0, {"values": {"IsMetric": False, key: True}})
+      assert refused["error"]["code"] == -32001 and h.params.data["IsMetric"] is True and key not in h.params.data
 
   def test_params_get_refuses_local_keys(self, mocker):
     _, phone = self.session(mocker)
@@ -426,10 +431,11 @@ class TestRpcOverSession(OpenpilotTestCase):
 
   def test_params_set_writes_nothing_on_a_bad_value(self, mocker):
     h, phone = self.session(mocker)
-    h.params.known.add("IsMetric")
+    h.params.known.update({"IsMetric", "ShowTurnSignals"})
     h.params.types["IsMetric"] = ParamKeyType.BOOL
-    refused = phone.rpc("params.set", 0.0, {"values": {"CarParamsSP": "y", "IsMetric": "yes"}})
-    assert refused["error"]["code"] == -32001 and "CarParamsSP" not in h.params.data
+    h.params.types["ShowTurnSignals"] = ParamKeyType.BOOL
+    refused = phone.rpc("params.set", 0.0, {"values": {"ShowTurnSignals": True, "IsMetric": "yes"}})
+    assert refused["error"]["code"] == -32001 and "ShowTurnSignals" not in h.params.data
 
   def test_non_object_bodies(self, mocker):
     h, phone = self.session(mocker)

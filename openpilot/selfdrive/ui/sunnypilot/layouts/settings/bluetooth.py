@@ -8,6 +8,7 @@ See the LICENSE.md file in the root directory for more details.
 import time
 
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.connect_phone import ConnectPhoneLayout
+from openpilot.selfdrive.ui.sunnypilot.controllers import ControllersLayout, parked
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.ble import grants
 from openpilot.sunnypilot.system.ble.connect_phone import remove_phone
@@ -52,7 +53,9 @@ class BluetoothLayout(Widget):
     self._grants: list[dict] | None = None
     self._last_poll = float("-inf")
 
-    self._scroller = Scroller([self._bluetooth_toggle, self._connect_phone_button], line_separator=True, spacing=0)
+    controllers = simple_button_item_sp(button_text=lambda: tr("Controllers"), enabled=parked,
+                                        callback=lambda: gui_app.push_widget(ControllersLayout()))
+    self._scroller = Scroller([self._bluetooth_toggle, self._connect_phone_button, controllers], line_separator=True, spacing=0)
 
   def _update_state(self):
     now = time.monotonic()

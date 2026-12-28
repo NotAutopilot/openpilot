@@ -12,6 +12,8 @@ import json
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import ParamKeyType
 from openpilot.common.version import get_version
+from openpilot.sunnypilot.mads.helpers import is_mads_required
+from openpilot.sunnypilot.sunnylink.write_policy import evaluate_ordered_writes
 from openpilot.sunnypilot.sunnylink.athena.params_guard import BLOCKED_PARAMS, is_local_param
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL, DEFAULT_MODEL
 from openpilot.sunnypilot.sunnylink.capabilities import CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS, generate_capabilities
@@ -241,6 +243,11 @@ class Rpc:
         self._params.python2cpp(type(value), self._params.get_type(key), value, key)
       except (TypeError, ValueError) as e:
         raise _refused(f"bad value for {key}") from e
+    decisions = evaluate_ordered_writes(values.items(), generate_capabilities(self._params),
+                                        mads_required=is_mads_required(params=self._params))
+    for key, _, decision in decisions:
+      if not decision.allow:
+        raise _refused(f"blocked setting: {key}")
     for key, value in values.items():
       self._params.put(key, value, block=True)
     return {"ok": list(values)}

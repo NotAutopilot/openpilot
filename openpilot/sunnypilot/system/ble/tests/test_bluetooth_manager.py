@@ -24,6 +24,8 @@ TEARDOWN = ["UnregisterAdvertisement", "UnregisterApplication", "Discoverable", 
 
 
 def variant(value) -> tuple:
+  if isinstance(value, list):
+    return "as", value
   return "b" if isinstance(value, bool) else "s" if isinstance(value, str) else "u", value
 
 
@@ -39,7 +41,7 @@ class FakeBus:
     self.owner = 5  # bluetoothd is ":1.<owner>" on the bus
     self.registered: set[str] = set()  # object paths registered with the running bluetoothd
     self.props = {"Powered": False, "Pairable": True, "Alias": "comma-0a1b2c3d", "Discoverable": False}
-    self.devices: dict[str, dict[str, bool]] = {}
+    self.devices: dict[str, dict] = {}
     self.closed = False
     self.params: FakeParams | None = None
 
@@ -232,6 +234,34 @@ class TestReconcile(OpenpilotTestCase):
     assert manager.ready and bus.devices == {}
     assert calls.index("RemoveDevice") < calls.index("RegisterApplication")
 
+  def test_controller_survives_setup_restart_and_phone_idle_timeout(self, mocker):
+    mac = "4A:3B:2C:1D:0E:0F"
+    manager, bus = make(mocker)
+    assert bus.params is not None
+    bus.params.data.update(ControllersEnabled=True, ControllerDevices={mac: "Zero 2"})
+    manager = bm.BluetoothManager(MagicMock(), has_active_session=lambda: False)
+    manager._conn = bus
+    bus.devices[DEVICE] = {"Address": mac, "Trusted": True, "Paired": True, "Connected": True,
+                           "UUIDs": ["00001124-0000-1000-8000-00805f9b34fb"]}
+    manager.set_enabled(True)
+    manager.phones_enabled = False
+    manager._reconcile()
+    assert manager.ready and not bus.props["Discoverable"] and not bus.registered
+    manager.phones_enabled = True
+    manager._reconcile()
+    bus.restart_bluetoothd()
+    manager._reconcile()
+    assert manager.ready and bm.ADVERTISEMENT_PATH in bus.registered
+    phone = ADAPTER + "/dev_11_11_11_11_11_11"
+    bus.devices[phone] = {"Connected": True}
+    manager._reconcile()
+    assert manager.connected == {phone}
+    assert bus.params.data["ControllerPairStatus"]["connected"] == [mac]
+    manager._stale_connected_since = bm.time.monotonic() - 16
+    manager._reconcile()
+    assert disconnects(bus) == [phone]
+    assert "RemoveDevice" not in bus.calls()
+
   def test_disable_powers_off_before_the_param_clears(self, mocker):
     manager, bus = make_ready(mocker)
     manager.set_enabled(False)
@@ -276,6 +306,13 @@ def request(params: FakeParams, action: str, seq: int):
 
 
 class TestDaemon(OpenpilotTestCase):
+  def test_controller_only_keeps_adapter_but_disables_advertising(self, mocker):
+    daemon, params, bt = make_daemon(mocker, ControllersEnabled=True, BluetoothAllowed=False)
+    daemon.step(100.0)
+    bt.set_enabled.assert_called_with(True)
+    assert not bt.phones_enabled
+    assert not params.data[cp.STATUS_KEY]["enabled"]
+
   def test_open_then_ready(self, mocker):
     daemon, params, bt = make_daemon(mocker)
     request(params, "open", 7)
@@ -396,6 +433,8 @@ class TestGate(OpenpilotTestCase):
     from openpilot.common.params import Params
     from openpilot.system.manager.process_config import bluetooth_ready
     cases = [
+      ({"ControllersEnabled": True, "BluetoothAllowed": False}, True),
+      ({"ControllersEnabled": True, "BluetoothAllowed": True}, True),
       ({"BluetoothAllowed": False, "SunnylinkLocalBleGrants": [{"spki": "x"}]}, False),
       ({"BluetoothAllowed": False, "BluetoothEnabled": True}, True),
       ({"BluetoothAllowed": True}, False),

@@ -155,6 +155,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BlinkerLateralReengageDelay", {PERSISTENT | BACKUP, INT, "0"}},  // seconds
     {"BlinkerMinLateralControlSpeed", {PERSISTENT | BACKUP, INT, "20"}},  // MPH or km/h
     {"BlinkerPauseLateralControl", {PERSISTENT | BACKUP, INT, "0"}},
+    {"ControllersEnabled", {PERSISTENT, BOOL, "0"}},
+    {"ControllerSetupAllowed", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
+    {"ControllerDevices", {PERSISTENT | DONT_LOG, JSON}},
+    {"ControllerConfig", {PERSISTENT | DONT_LOG, JSON}},
+    {"ControllerPairRequest", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"ControllerPairStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
+    {"ControllerTest", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"ControllerPress", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, JSON}},
+    {"ControllerBookmark", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | DONT_LOG, JSON}},
     {"BluetoothAllowed", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"BluetoothEnabled", {PERSISTENT, BOOL, "0"}},
     {"Brightness", {PERSISTENT | BACKUP, INT, "0"}},
