@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
+from opendbc.car.tesla.preap.sp.platform import is_preap_ui_platform
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
@@ -16,6 +17,14 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets import Widget
 
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
+
+
+def _no_bsm_warning() -> str:
+  bundle = ui_state.params.get("CarPlatformBundle")
+  platform = bundle.get("platform", "") if isinstance(bundle, dict) else ""
+  if not is_preap_ui_platform(platform, ui_state.CP):
+    return ""
+  return "<br>" + tr("This car has no blind spot monitoring. A timed lane change will start even if a vehicle is beside you.")
 
 
 class LaneChangeSettingsLayout(Widget):
@@ -33,7 +42,7 @@ class LaneChangeSettingsLayout(Widget):
       param="AutoLaneChangeTimer",
       description=lambda: tr("Set a timer to delay the auto lane change operation when the blinker is used. " +
                              "No nudge on the steering wheel is required to auto lane change if a timer is set. Default is Nudge.<br>" +
-                             "Please use caution when using this feature. Only use the blinker when traffic and road conditions permit."),
+                             "Please use caution when using this feature. Only use the blinker when traffic and road conditions permit.") + _no_bsm_warning(),
       min_value=-1,
       max_value=5,
       value_change_step=1,

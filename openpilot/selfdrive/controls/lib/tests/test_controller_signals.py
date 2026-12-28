@@ -5,6 +5,7 @@ import pytest
 from opendbc.car import structs
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeDirection, LaneChangeState
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 
 
 class Drive:
@@ -265,3 +266,42 @@ def test_opposite_stalk_with_delayed_lamp():
   drive.cs.rightBlinker = True
   drive.step(42)
   assert drive.helper.lane_change_direction == LaneChangeDirection.right
+
+
+def _set_mode(drive, mode):
+  drive.helper.alc.update_params = lambda: None
+  drive.helper.alc.lane_change_set_timer = mode
+
+
+@pytest.mark.parametrize("mode", [AutoLaneChangeMode.NUDGELESS, AutoLaneChangeMode.THREE_SECONDS])
+def test_auto_timer_never_starts_a_controller_request(mode):
+  drive = Drive()
+  _set_mode(drive, mode)
+  drive.arm()
+  drive.cs.leftBlinker = True
+  for tick in range(41, 170):
+    drive.step(tick)
+    assert drive.helper.lane_change_state == LaneChangeState.preLaneChange
+  drive.nudge(2.)
+  drive.step(170)
+  assert drive.helper.lane_change_state == LaneChangeState.laneChangeStarting
+
+
+def test_off_rejects_controller_request():
+  drive = Drive()
+  _set_mode(drive, AutoLaneChangeMode.OFF)
+  drive.step(0, "left")
+  for tick in range(1, 60):
+    drive.step(tick)
+    drive.assert_off()
+    assert drive.helper.controller.request is None
+
+
+def test_auto_timer_still_applies_to_stalk():
+  drive = Drive()
+  _set_mode(drive, AutoLaneChangeMode.NUDGELESS)
+  drive.cs.leftBlinker = True
+  drive.cs.turnSignalStalkState = 1
+  for tick in range(5):
+    drive.step(tick)
+  assert drive.helper.lane_change_state == LaneChangeState.laneChangeStarting
