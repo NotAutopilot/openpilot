@@ -6,6 +6,7 @@ from dataclasses import dataclass
 # driver torque samples after debouncing, as in Pre-AP carState.
 DELAY_SECONDS = 2.0
 ARM_SECONDS = 7.0
+SIGNAL_SECONDS = 2.0
 MIN_SPEED_MPS = 20 * 0.44704
 TORQUE_THRESHOLD = 1.0
 DIRECTIONS = {"L": "left", "R": "right"}
@@ -24,9 +25,11 @@ class LaneFrame:
 
 
 class LanePreview:
-  """Simulate a delayed turn signal, then wait for a fresh wheel nudge."""
+  """Simulate a delayed turn signal followed by a nudge or a timed confirmation."""
 
-  def __init__(self):
+  def __init__(self, nudgeless: bool = False):
+    self.nudgeless = nudgeless
+    self._confirm_at = 0.
     self.pending: str | None = None
     self.signal: str | None = None
     self._activate_at = 0.
@@ -72,7 +75,13 @@ class LanePreview:
       return self._clear("expired")
     if nudge and (frame.driver_torque > 0) != (direction == "left"):
       return self._clear("blocked: countersteer")
+    if self.signal is None:
+      self._confirm_at = frame.now + SIGNAL_SECONDS
     self.signal = direction
+    if self.nudgeless:
+      if frame.now >= self._confirm_at:
+        return self._clear(f"simulated change {direction}")
+      return f"signaling {direction}"
     if not nudge:
       self._released = True
     elif self._released:
@@ -80,4 +89,5 @@ class LanePreview:
     return f"signaling {direction}"
 
   def remaining(self, now: float) -> float:
-    return max(0., self._activate_at - now) if self.pending else 0.
+    deadline = self._confirm_at if self.signal and self.nudgeless else self._activate_at
+    return max(0., deadline - now) if self.pending else 0.

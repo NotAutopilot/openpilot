@@ -128,3 +128,11 @@ def test_zero2_switch_mode_preserves_learning():
   assert keys["key:306"] == "Y" and keys["key:312"] == "SELECT"
   assert keys["key:308"] == "L" and keys["key:299"] == "R" and "key:309" not in keys
   assert keys["axis:0:-1"] == "LEFT"
+
+
+def test_preserves_edge_stamp_across_split_report(device):
+  device.poll(ADDRESS, "zero2")
+  hid.os.read.side_effect = [hid._EVENT.pack(100, 12345, 1, 34, 1), hid._EVENT.pack(100, 90000, 0, 0, 0)]
+  assert not device.poll(ADDRESS, "zero2")
+  press, = device.poll(ADDRESS, "zero2")
+  assert press.stamp == pytest.approx(100.012345, abs=1e-8)

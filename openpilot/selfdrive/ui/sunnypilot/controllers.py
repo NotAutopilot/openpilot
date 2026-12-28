@@ -324,7 +324,9 @@ class ControllersLayout(Widget):
                    lambda key=key: self._preview_step(time.monotonic(), control=key),
                    ACTIVE if selected else PANEL)
     self._text(demo.message, self._box(8, 157, 520, 39), 20, ACCENT)
-    self._text(tr("Press either shoulder again or B to cancel"), self._box(8, 198, 520, 34), 16)
+    self._text(tr("L, R or B cancels"), self._box(8, 198, 244, 34), 16)
+    self._button("nudgeless", tr("Nudgeless on") if demo.lane.nudgeless else tr("Nudgeless off"), self._box(260, 196, 268, 40),
+                 lambda: self._preview_step(time.monotonic(), control="nudgeless"), ACTIVE if demo.lane.nudgeless else PANEL)
 
   def _map(self):
     self._header(PROFILES[self.profile], partial(self._goto, "home"))

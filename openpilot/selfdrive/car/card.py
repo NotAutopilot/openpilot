@@ -9,6 +9,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 
+from openpilot.common.hardware import AGNOS
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
@@ -23,6 +24,7 @@ from opendbc.car.tesla.values import CAR
 from opendbc.car.tesla.preap.sp.platform import preap_cooperative_steering
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
+from openpilot.selfdrive.car.controller_cruise import ControllerCruise
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_capnp
 from openpilot.selfdrive.car.preap_enable import controls_passive, training_enabled
@@ -197,6 +199,9 @@ class Car:
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
+    self.controller_cruise = None
+    if AGNOS and not REPLAY and self.v_cruise_helper.preap_pedal and self.params.get_bool("ControllersEnabled"):
+      self.controller_cruise = ControllerCruise(Params("/dev/shm/params"))
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -272,6 +277,8 @@ class Car:
 
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
+    if self.controller_cruise is not None:
+      self.controller_cruise.update(time.monotonic(), self.sm, CS, cast(PreAPCarState, self.CI.CS))
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

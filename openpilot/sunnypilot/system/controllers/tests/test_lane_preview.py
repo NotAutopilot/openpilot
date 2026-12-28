@@ -56,3 +56,28 @@ def test_expiry_and_no_held_nudge():
   assert lane.step(replace(CLEAR, now=1 + DELAY_SECONDS + ARM_SECONDS, driver_torque=2.)) == "expired"
   assert lane.signal is None
   assert lane.step(LaneFrame(12., 20.), "L") == "blocked: clearance unknown"
+
+
+@pytest.mark.parametrize("button", ["L", "R", "B", ""])
+def test_nudgeless_preview_can_cancel_until_confirmation(button):
+  lane = LanePreview(nudgeless=True)
+  lane.step(CLEAR, "R")
+  assert lane.step(replace(CLEAR, now=1.99)) == "pending right"
+  assert lane.step(replace(CLEAR, now=2.1)) == "signaling right"
+  assert lane.step(replace(CLEAR, now=4.)) == "signaling right"
+  assert lane.step(replace(CLEAR, now=4.1), button) == ("cancelled" if button else "simulated change right")
+  assert lane.step(replace(CLEAR, now=5.)) == "idle"
+
+
+def test_nudgeless_preview_rechecks_clearance_and_resets_on_mode_change():
+  from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
+  demo = DrivingPreview(metric=True)
+  demo.update(0., True, "L")
+  demo.update(1., True, control="nudgeless")
+  assert demo.lane.nudgeless and demo.lane.pending is None
+  demo.update(2., True, "L")
+  demo.update(4., True)
+  assert demo.message == "Signaling left • Change in 2.0 s"
+  demo.update(6., True, control="blindspot")
+  assert demo.message == "Blocked: blind spot"
+  assert demo.lane.pending is None

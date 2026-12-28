@@ -25,6 +25,8 @@ class DrivingPreview:
     if not math.isfinite(now) or now <= self._last_time:
       return
     self._last_time = now
+    if connected and control == "nudgeless":
+      self.lane = LanePreview(nudgeless=not self.lane.nudgeless)
     if connected and control == "blindspot":
       self.blocked = not self.blocked
     if connected and button:
@@ -37,6 +39,9 @@ class DrivingPreview:
     result = self.lane.step(frame, control if control in DIRECTIONS else button)
     if not connected:
       self.message = "Controller disconnected"
+    elif self.signal and self.lane.nudgeless:
+      seconds = math.ceil(self.lane.remaining(now) * 10) / 10
+      self.message = f"Signaling {self.signal} • Change in {seconds:.1f} s"
     elif self.signal:
       self.message = f"Signaling {self.signal} • Nudge the wheel"
     elif self.lane.pending:

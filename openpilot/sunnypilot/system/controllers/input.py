@@ -6,7 +6,7 @@ import os
 import re
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from openpilot.sunnypilot.system.controllers.profiles import BUTTONS, PROFILES, default_buttons
 
@@ -22,6 +22,7 @@ _DEBOUNCE = 0.06
 class Press:
   raw: str
   button: str
+  stamp: float | None = field(default=None, compare=False)
 
 
 def _get(fd: int, nr: int, size: int) -> bytes:
@@ -116,7 +117,7 @@ class ControllerInput:
         self._last[raw] = stamp
         if not self._pending:
           self._pending_since = stamp
-        self._pending.append(Press(raw, self._mapping.get(raw, "")))
+        self._pending.append(Press(raw, self._mapping.get(raw, ""), stamp))
 
   def poll(self, address: str, profile: str, learned: dict[str, str] | None = None) -> list[Press]:
     """Call at 10 Hz or faster. Only return fresh down edges from complete reports."""

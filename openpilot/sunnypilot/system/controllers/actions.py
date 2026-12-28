@@ -1,4 +1,4 @@
-"""Local controller actions and short-lived turn-signal requests."""
+"""Local controller actions and short-lived Pre-AP requests."""
 import time
 
 from openpilot.sunnypilot.system.controllers.input import ControllerInput
@@ -6,8 +6,10 @@ from openpilot.sunnypilot.system.controllers.profiles import PROFILES, zero2_swi
 
 ACTIONS = {
   "": "Unassigned", "bookmark": "Bookmark drive", "rainbow": "Toggle rainbow path", "signals": "Toggle turn signal display",
+  "cruise_up": "Cruise speed +1", "cruise_down": "Cruise speed -1",
   "signal_left": "Request left signal", "signal_right": "Request right signal", "signal_cancel": "Cancel signal request",
 }
+_CRUISE_STEPS = {"cruise_up": 1, "cruise_down": -1}
 _DIRECTIONS = {"signal_left": "left", "signal_right": "right", "signal_cancel": "cancel"}
 _VISUALS = {"rainbow": "RainbowMode", "signals": "ShowTurnSignals"}
 
@@ -25,6 +27,13 @@ class Controller:
     self.signal = None
     self.context = None
     self.last_action = 0.
+    self.last_cruise = 0.
+    self.cruise_pending = False
+
+  def _clear_cruise(self):
+    if self.cruise_pending:
+      self.volatile.remove("ControllerCruise")
+      self.cruise_pending = False
 
   def _clear_signal(self):
     if self.signal is not None:
@@ -35,6 +44,7 @@ class Controller:
     self.context = None
     self.reader.close()
     self._clear_signal()
+    self._clear_cruise()
 
   def _update_signal(self, now: float, direction: str | None):
     previous = self.signal
@@ -58,6 +68,8 @@ class Controller:
     self.volatile.put("ControllerSignal", self.signal, block=True)
 
   def step(self, now: float):
+    if now - self.last_cruise >= 0.15:
+      self._clear_cruise()
     p = self.params
     config = _dict(p.get("ControllerConfig"))
     address = config.get("address")
@@ -90,6 +102,7 @@ class Controller:
     presses = self.reader.poll(address, profile, learned)
     if not self.reader.connected:
       self._clear_signal()
+      self._clear_cruise()
       return
     press = presses[0] if len({edge.button for edge in presses}) == 1 else None
     if parked and press is not None:
@@ -98,6 +111,7 @@ class Controller:
 
     if parked or testing or p.get("IsOffroad") is not False or not p.get_bool("ControllersEnabled"):
       self._clear_signal()
+      self._clear_cruise()
       return
     bindings = _dict(entry.get("bindings"))
     action = bindings.get(press.button) if press and press.button else None
@@ -106,7 +120,17 @@ class Controller:
     if len(presses) > 1 and any(bindings.get(edge.button) in tuple(_DIRECTIONS) for edge in presses if edge.button):
       direction = "cancel"
     self._update_signal(now, direction)
-    if direction or not isinstance(action, str) or action not in ACTIONS or not action or now - self.last_action < 0.5:
+    if direction or not isinstance(action, str) or action not in ACTIONS or not action:
+      return
+    if action in _CRUISE_STEPS:
+      # Only one fresh down edge. No alias pairs, chords, repeats or heartbeat.
+      stamp = presses[0].stamp if len(presses) == 1 else None
+      if type(stamp) is float and 0 <= now - stamp <= 0.15 and stamp - self.last_cruise >= 0.5:
+        self.last_cruise = stamp
+        self.cruise_pending = True
+        self.volatile.put("ControllerCruise", {"time": stamp, "step": _CRUISE_STEPS[action]}, block=True)
+      return
+    if now - self.last_action < 0.5:
       return
     self.last_action = now
     if action == "bookmark":
@@ -122,6 +146,7 @@ def main():
   reader = ControllerInput()
   volatile = Params("/dev/shm/params")
   volatile.remove("ControllerSignal")
+  volatile.remove("ControllerCruise")
   controller = Controller(Params(), reader, volatile)
   try:
     while True:

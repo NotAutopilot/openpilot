@@ -157,3 +157,79 @@ def test_late_poll_and_third_tap_cannot_replace_cancel(signals):
   assert cancel["direction"] == "cancel" and cancel["id"] > left["id"]
   assert signals(10.5, "R") == cancel
   assert signals(10.7) is None
+
+
+@pytest.fixture
+def cruise(setup):
+  data, controller = setup
+  data["ControllerConfig"]["profiles"][MAC]["bindings"].update(UP="cruise_up", DOWN="cruise_down")
+
+  def step(now, *buttons):
+    controller.reader.poll.return_value = [Press("axis:1:-1", button, now) for button in buttons]
+    controller.step(now)
+
+  return step
+
+
+def test_cruise_single_step_no_repeats(setup, cruise):
+  data, controller = setup
+  cruise(10., "UP")
+  cruise(10.1)
+  cruise(10.2, "DOWN")
+  controller.volatile.put.assert_called_once_with("ControllerCruise", {"time": 10., "step": 1}, block=True)
+  cruise(10.25)
+  controller.volatile.remove.assert_called_once_with("ControllerCruise")
+  cruise(10.49, "UP")
+  assert controller.volatile.put.call_count == 1
+  cruise(10.5, "DOWN")
+  controller.volatile.put.assert_called_with("ControllerCruise", {"time": 10.5, "step": -1}, block=True)
+  cruise(11.)
+  assert controller.volatile.put.call_count == 2
+  assert "ControllerCruise" not in data
+
+
+def test_cruise_rejects_ambiguous_input(setup, cruise):
+  _, controller = setup
+  cruise(10., "UP", "UP")
+  cruise(11., "UP", "DOWN")
+  cruise(12., "UP", "A")
+  controller.volatile.put.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["parked", "testing", "disabled", "disconnected", "reader", "config"])
+def test_cruise_cleared_on_context_loss(setup, cruise, case):
+  data, controller = setup
+  cruise(10., "UP")
+  if case == "parked":
+    data["IsOffroad"] = True
+  elif case == "testing":
+    data["ControllerTest"] = {"until": 30.}
+  elif case == "disabled":
+    data["ControllersEnabled"] = False
+  elif case == "disconnected":
+    data["ControllerPairStatus"]["connected"] = []
+  elif case == "reader":
+    controller.reader.connected = False
+  else:
+    data["ControllerConfig"] = {"address": MAC, "profiles": {MAC: {"profile": "generic"}}}
+  cruise(10.05)
+  controller.volatile.remove.assert_called_once_with("ControllerCruise")
+  cruise(11., "DOWN")
+  assert controller.volatile.put.call_count == 1
+
+
+@pytest.mark.parametrize("stamp", [None, 9.84, 10.01, float("nan"), float("inf")])
+def test_cruise_requires_fresh_edge_stamp(setup, cruise, stamp):
+  _, controller = setup
+  controller.reader.poll.return_value = [Press("axis:1:-1", "UP", stamp)]
+  controller.step(10.)
+  controller.volatile.put.assert_not_called()
+
+
+def test_cruise_uses_original_edge_time_for_publication_and_debounce(setup, cruise):
+  _, controller = setup
+  controller.reader.poll.return_value = [Press("axis:1:-1", "UP", 9.96)]
+  controller.step(10.)
+  controller.reader.poll.return_value = [Press("axis:1:-1", "UP", 10.45)]
+  controller.step(10.55)
+  controller.volatile.put.assert_called_once_with("ControllerCruise", {"time": 9.96, "step": 1}, block=True)

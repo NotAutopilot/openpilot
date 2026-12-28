@@ -178,6 +178,8 @@ class TestControllersUI(OpenpilotTestCase):
     tap(layout, "R")
     tap(layout, "L")
     assert layout.preview.message == "Cancelled"
+    tap(layout, "nudgeless")
+    assert layout.preview.lane.nudgeless
     tap(layout, "back")
     assert layout.preview is None
     params.pop("ControllerPress")
