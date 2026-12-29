@@ -278,7 +278,7 @@ class Car:
     # Update carState from CAN
     CS, CS_SP = self.CI.update(can_list)
     if self.controller_cruise is not None:
-      self.controller_cruise.update(time.monotonic(), self.sm, CS, cast(PreAPCarState, self.CI.CS))
+      self.controller_cruise.update(time.monotonic(), CS, cast(PreAPCarState, self.CI.CS))
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)

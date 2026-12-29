@@ -492,6 +492,7 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeRemaining = DH.lane_changes_remaining
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.signalRequest = DH.signal_request
       accel_state = jetlink_adapter.state(model)
       if accel_state != 'none':
         mdv2sp_send.modelDataV2SP.acceleratorState = accel_state

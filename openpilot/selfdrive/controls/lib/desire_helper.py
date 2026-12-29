@@ -22,6 +22,9 @@ LANE_CHANGE_START_TIME = 0.5
 # Time the lane change stays armed waiting for steering input.
 LANE_CHANGE_ARM_TIME = 7.0
 
+# A controller press must light the indicator within this time.
+SIGNAL_FEEDBACK_TIME = 1.0
+
 # Cap on how many same-direction lane changes can be queued from repeated taps.
 MAX_QUEUED_LANE_CHANGES = 3
 
@@ -71,6 +74,9 @@ class DesireHelper:
     # Lever history is independent of lane-change state. Resetting it would
     # turn a held lever into a second tap.
     self.controller = ControllerSignal()
+    self._controller_change = False
+    self._lamp_seen = False
+    self.signal_request = TurnDirection.none
     self.prev_turn_lever = 0
     self.prev_lamp_lever = 0
     self._nudge_released = False
@@ -117,16 +123,31 @@ class DesireHelper:
     right_tap = lever == 2 and self.prev_turn_lever != 2
     self.prev_turn_lever = lever
 
-    # Accessory requests own only their own arming window. A manual maneuver
-    # remains under the stalk and the existing steering confirmation rules.
-    was_signaling = self.controller.signaled_at is not None
-    eligible = lateral_active and not below_lane_change_speed and self.alc.lane_change_set_timer != AutoLaneChangeMode.OFF
-    side = self.controller.update(controller_signal, now, carstate, eligible,
-                                  self.lane_change_state == LaneChangeState.off)
-    cancelled = was_signaling and self.controller.request is None
-    if cancelled:
-      self._reset()
+    # A controller press is a lever tap. The physical lever and hazards win.
+    can_change = not below_lane_change_speed and self.alc.lane_change_set_timer != AutoLaneChangeMode.OFF
     echo_window = now < self.controller.ignore_lamp_until
+    tap = self.controller.tap(controller_signal, now)
+    if not lateral_active or lever or (carstate.leftBlinker and carstate.rightBlinker):
+      tap = None
+    if self.controller.side is not None:
+      if tap == self.controller.side and can_change:
+        self.controller.side = None
+      elif tap == self.controller.side:
+        tap = None
+      elif tap or lever or not lateral_active or self.controller.turn_finished(carstate):
+        self.controller.ended(now)
+        tap = None
+    elif self.lane_change_state == LaneChangeState.off and not echo_window and (
+        (tap == "left" and carstate.rightBlinker) or (tap == "right" and carstate.leftBlinker)):
+      tap = None  # the lever is latched the other way
+    left_tap |= tap == "left"
+    right_tap |= tap == "right"
+    side = tap if tap in ("left", "right") and self.lane_change_state == LaneChangeState.off else None
+    if side and not can_change:
+      # Too slow for a lane change, or lane changes are off: only signal.
+      self.controller.hold(side)
+      side = None
+
     matches_lever = (lever == 1 and carstate.leftBlinker) or (lever == 2 and carstate.rightBlinker)
 
     if self.lane_change_direction == LaneChangeDirection.left:
@@ -139,7 +160,7 @@ class DesireHelper:
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self._reset()
     else:
-      just_cancelled = cancelled and not lever
+      just_cancelled = False
       if self.lane_change_state != LaneChangeState.off:
         # A deliberate countersteer withdraws the whole request, including
         # queued changes. The controller still yields as the model recenters.
@@ -147,7 +168,7 @@ class DesireHelper:
           (self.lane_change_direction == LaneChangeDirection.left and carstate.steeringTorque < -1.0) or
           (self.lane_change_direction == LaneChangeDirection.right and carstate.steeringTorque > 1.0)
         )
-        if opposite_direction_tap or opposing:
+        if opposite_direction_tap or opposing or tap == "cancel":
           self._reset()
           just_cancelled = True
         elif same_direction_tap:
@@ -155,7 +176,7 @@ class DesireHelper:
 
       # LaneChangeState.off
       manual_edge = (matches_lever and lever != self.prev_lamp_lever) if echo_window else not self.prev_one_blinker
-      manual = one_blinker and manual_edge and not below_lane_change_speed
+      manual = one_blinker and manual_edge and not below_lane_change_speed and self.controller.side is None
       if not just_cancelled and self.lane_change_state == LaneChangeState.off and (manual or side):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_ll_prob = 1.0
@@ -164,7 +185,9 @@ class DesireHelper:
         # Start a fresh arming window. The first tap queues one change.
         self.arm_timer = 0.0
         self.queued_changes = 1
-        self._nudge_released = released and not side
+        self._nudge_released = released
+        self._controller_change = side is not None
+        self._lamp_seen = False
 
       # LaneChangeState.preLaneChange
       elif self.lane_change_state == LaneChangeState.preLaneChange:
@@ -179,22 +202,29 @@ class DesireHelper:
                          (right_edge_detected and self.lane_change_direction == LaneChangeDirection.right))
 
         self.alc.update_lane_change(blindspot_detected, edge_detected, carstate.brakePressed, torque_applied)
-        # The timer applies to the stalk only. A controller request always needs the wheel.
-        auto_allowed = self.alc.auto_lane_change_allowed and not was_signaling
+        # The lever lights the lamp itself. After a controller press, never
+        # move before the car confirms that it is signaling.
+        left = self.lane_change_direction == LaneChangeDirection.left
+        self._lamp_seen |= one_blinker and carstate.leftBlinker == left
+        signaling = self._lamp_seen or not self._controller_change
 
         # A blocked or wrong-direction press is spent, not deferred consent.
         if carstate.steeringPressed:
-          self._nudge_released = False
-        elif released and (not was_signaling or self.controller.last_feedback is not None):
+          self._nudge_released &= not signaling
+        elif released:
           self._nudge_released = True
 
         self.arm_timer += DT_MDL
 
         if below_lane_change_speed:
           self._reset()
-        elif (torque_applied or auto_allowed) and not self.alc.lane_change_blocked:
+          if self._controller_change:
+            # Slowing for a turn. Keep signaling, as the latched lever would.
+            self._controller_change = False
+            self.controller.hold("left" if left else "right")
+        elif signaling and (torque_applied or self.alc.auto_lane_change_allowed) and not self.alc.lane_change_blocked:
           self.lane_change_state = LaneChangeState.laneChangeStarting
-        elif self.arm_timer > LANE_CHANGE_ARM_TIME:
+        elif self.arm_timer > (LANE_CHANGE_ARM_TIME if signaling else SIGNAL_FEEDBACK_TIME):
           # Window expired without starting — cancel everything.
           self._reset()
 
@@ -227,8 +257,10 @@ class DesireHelper:
             # Nothing left — full reset so the toast clears and no ALC re-arms.
             self._reset()
 
-    if self.controller.signaled_at is not None and self.lane_change_state != LaneChangeState.preLaneChange:
-      self.controller.clear(now)
+    if self._controller_change and self.lane_change_state == LaneChangeState.off:
+      self._controller_change = False
+      self.controller.ended(now)
+    self.signal_request = {"left": TurnDirection.turnLeft, "right": TurnDirection.turnRight}.get(self.controller.side, TurnDirection.none)
 
     # Retain the existing metadata even though the stock alert text no longer
     # displays the countdown or queue depth.
@@ -336,7 +368,8 @@ class DesireHelper:
     if self._preap:
       now = time.monotonic() if now is None else now
       self._update_preap(carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected, controller_signal, now)
-      if self.controller.signaled_at is not None or (now < self.controller.ignore_lamp_until and not carstate.turnSignalStalkState):
+      # A last flash of an ended request is not a turn.
+      if now < self.controller.ignore_lamp_until and not carstate.turnSignalStalkState and self.lane_turn_direction != self.signal_request:
         self.lane_turn_direction = TurnDirection.none
     else:
       self._update_sp(carstate, lateral_active, lane_change_prob, left_edge_detected, right_edge_detected)

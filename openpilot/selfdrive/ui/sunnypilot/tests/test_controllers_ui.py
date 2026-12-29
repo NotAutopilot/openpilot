@@ -167,9 +167,6 @@ class TestControllersUI(OpenpilotTestCase):
     now += .1
     params["ControllerPress"] = {"button": "L", "time": now, "address": PAD}
     draw(layout)
-    assert layout.preview.lane.pending == "left" and layout.preview.signal is None
-    now += 2.1
-    draw(layout)
     assert layout.preview.signal == "left"
     mocker.patch.object(ui, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + 3))
     now += .1
@@ -178,8 +175,6 @@ class TestControllersUI(OpenpilotTestCase):
     tap(layout, "R")
     tap(layout, "L")
     assert layout.preview.message == "Cancelled"
-    tap(layout, "nudgeless")
-    assert layout.preview.lane.nudgeless
     tap(layout, "back")
     assert layout.preview is None
     params.pop("ControllerPress")

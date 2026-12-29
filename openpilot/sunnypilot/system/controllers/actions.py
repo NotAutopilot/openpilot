@@ -7,7 +7,7 @@ from openpilot.sunnypilot.system.controllers.profiles import PROFILES, zero2_swi
 ACTIONS = {
   "": "Unassigned", "bookmark": "Bookmark drive", "rainbow": "Toggle rainbow path", "signals": "Toggle turn signal display",
   "cruise_up": "Cruise speed +1", "cruise_down": "Cruise speed -1",
-  "signal_left": "Request left signal", "signal_right": "Request right signal", "signal_cancel": "Cancel signal request",
+  "signal_left": "Left turn signal", "signal_right": "Right turn signal", "signal_cancel": "Cancel turn signal",
 }
 _CRUISE_STEPS = {"cruise_up": 1, "cruise_down": -1}
 _DIRECTIONS = {"signal_left": "left", "signal_right": "right", "signal_cancel": "cancel"}
@@ -47,25 +47,12 @@ class Controller:
     self._clear_cruise()
 
   def _update_signal(self, now: float, direction: str | None):
-    previous = self.signal
-    if previous is not None:
-      age = now - previous["started"]
-      # A second tap during the request always cancels, even when a slow poll also broke the heartbeat.
-      if direction and previous["direction"] != "cancel" and age < 10.0:
-        direction = "cancel"
-      if not 0 <= now - previous["time"] <= 0.25 or age >= (0.25 if previous["direction"] == "cancel" else 10.0):
-        self._clear_signal()
-        previous = None
     if direction:
-      if previous and previous["direction"] == "cancel":
-        return  # keep the cancellation visible across at least one model frame
       self.last_signal_id = max(self.last_signal_id + 1, time.monotonic_ns())
-      self.signal = {"id": self.last_signal_id, "started": now, "direction": direction, "time": now}
-    elif previous and now - previous["time"] >= 0.1 and previous["direction"] != "cancel":
-      self.signal = {**previous, "time": now}
-    else:
-      return
-    self.volatile.put("ControllerSignal", self.signal, block=True)
+      self.signal = {"id": self.last_signal_id, "direction": direction, "time": now}
+      self.volatile.put("ControllerSignal", self.signal, block=True)
+    elif self.signal is not None and not 0 <= now - self.signal["time"] < 0.25:
+      self._clear_signal()
 
   def step(self, now: float):
     if now - self.last_cruise >= 0.15:

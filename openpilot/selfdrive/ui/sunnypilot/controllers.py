@@ -8,6 +8,7 @@ from functools import partial
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AUTO_LANE_CHANGE_TIMER
 from openpilot.sunnypilot.system.controllers.actions import ACTIONS
 from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
 from openpilot.sunnypilot.system.controllers.profiles import BUTTONS, PROFILES, ZERO2_BUTTONS
@@ -77,7 +78,10 @@ class ControllersLayout(Widget):
     if self.testing:
       self.params.remove("ControllerTest")
       self.testing = ""
-    self.preview = DrivingPreview(bool(self.params.get_bool("IsMetric"))) if page == "preview" else None
+    self.preview = None
+    if page == "preview":
+      delay = AUTO_LANE_CHANGE_TIMER.get(self.params.get("AutoLaneChangeTimer"), 0.)
+      self.preview = DrivingPreview(bool(self.params.get_bool("IsMetric")), delay)
     self.page, self.offset = page, 0
     self.last_press = time.monotonic()
     self.next_poll = 0.0
@@ -300,8 +304,8 @@ class ControllersLayout(Widget):
     label = (tr("Assign {} to {}").format(self._label(self.button), ACTIONS[self.signal_action]) if self.signal_action
              else tr("Assign {}").format(keys))
     self._text(tr("Pre-AP • Live turn signals"), self._box(8, 46, 520, 30), 19, ACCENT)
-    self._text(tr("Signal starts after 2 s. Nudge the wheel to change lanes."), self._box(8, 78, 520, 29), 16)
-    self._text(tr("Either signal button cancels a pending request."), self._box(8, 108, 520, 29), 16)
+    self._text(tr("Works like the turn signal stalk."), self._box(8, 78, 520, 29), 16)
+    self._text(tr("Uses your Auto Lane Change setting. Opposite signal cancels."), self._box(8, 108, 520, 29), 16)
     if not self.signal_action:
       self._text(tr("{} = left / right / cancel").format(keys), self._box(8, 138, 520, 29), 16)
     self._button("apply", label, self._box(46, 177, 444, 50), self._apply_signals, ACTIVE)
@@ -317,16 +321,16 @@ class ControllersLayout(Widget):
       self._text(label, self._box(x, 46, 170, 22), 14)
       self._text(value, self._box(x, 68, 170, 33), 23, ACCENT)
     for i, (key, name, selected) in enumerate([
-      ("L", tr("Left"), demo.lane.pending == "left"), ("R", tr("Right"), demo.lane.pending == "right"),
+      ("L", tr("Left"), demo.signal == "left"), ("R", tr("Right"), demo.signal == "right"),
       ("blindspot", tr("Blind spot"), demo.blocked), ("nudge", tr("Nudge"), False),
     ]):
       self._button(key, name, self._box(8 + i * 131, 110, 126, 42),
                    lambda key=key: self._preview_step(time.monotonic(), control=key),
                    ACTIVE if selected else PANEL)
     self._text(demo.message, self._box(8, 157, 520, 39), 20, ACCENT)
-    self._text(tr("L, R or B cancels"), self._box(8, 198, 244, 34), 16)
-    self._button("nudgeless", tr("Nudgeless on") if demo.lane.nudgeless else tr("Nudgeless off"), self._box(260, 196, 268, 40),
-                 lambda: self._preview_step(time.monotonic(), control="nudgeless"), ACTIVE if demo.lane.nudgeless else PANEL)
+    self._text(tr("B or opposite cancels"), self._box(8, 198, 244, 34), 16)
+    lane_change = tr("Lane change after {} s").format(demo.lane.delay) if demo.lane.delay else tr("Lane change on nudge")
+    self._text(lane_change, self._box(260, 198, 268, 34), 16)
 
   def _map(self):
     self._header(PROFILES[self.profile], partial(self._goto, "home"))

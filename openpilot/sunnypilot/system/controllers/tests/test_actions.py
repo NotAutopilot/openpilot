@@ -69,9 +69,9 @@ def test_preview_duplicate_and_disconnect():
   demo.update(float("nan"), True, "DOWN")
   assert demo.speed == "81 km/h"
   demo.update(3., True, "L")
-  assert demo.lane.pending == "left"
+  assert demo.signal == "left"
   demo.update(4., False, "DOWN")
-  assert demo.lane.pending is None and demo.signal is None and demo.speed == "81 km/h"
+  assert demo.signal is None and demo.speed == "81 km/h"
 
 
 @pytest.fixture
@@ -90,42 +90,22 @@ def signals(setup):
   return step
 
 
-@pytest.mark.parametrize("button", ["L", "R", "B"])
-def test_second_tap_cancels_inside_cooldown(setup, signals, button):
+def test_each_press_is_published_once_then_removed(setup, signals):
   data, controller = setup
-  signals(10., "A")
-  first = signals(10.05, "L")
-  assert first["direction"] == "left"
-  assert signals(10.10) == first
-  cancel = signals(10.15, button)
-  assert cancel["id"] != first["id"] and cancel["direction"] == "cancel"
+  first = signals(10., "L")
+  assert first["direction"] == "left" and first["time"] == 10.
+  assert signals(10.05) == first
+  second = signals(10.1, "R")
+  assert second["direction"] == "right" and second["id"] > first["id"]
+  assert signals(10.15, "B")["direction"] == "cancel"
   assert signals(10.45) is None
   assert "ControllerSignal" not in data
-  assert controller.volatile.put.call_count == 2
+  assert controller.volatile.put.call_count == 3
 
 
-def test_request_lifetime_and_freshness(signals):
-  first = signals(10., "R")
-  assert first["direction"] == "right" and first["started"] == first["time"] == 10.
-  for tick in range(1, 80):
-    now = 10. + tick / 8
-    assert signals(now) == {**first, "time": now}
-  assert signals(20.) is None
-  assert signals(21., "L")["direction"] == "left"
-  assert signals(21.3) is None
-  assert signals(21.35) is None
-
-
-def test_multi_press_and_post_window_cancel(signals):
+def test_ambiguous_presses_cancel(signals):
   assert signals(10., "L", "R")["direction"] == "cancel"
   assert signals(11., "L", "L")["direction"] == "cancel"
-  first = signals(12., "L")
-  for tick in range(1, 18):
-    signals(12. + tick / 8)
-  following = signals(14.25, "R")
-  assert following["direction"] == "cancel"
-  assert signals(16., "R")["direction"] == "right"
-  assert following["id"] != first["id"] and following["started"] == 14.25
 
 
 @pytest.mark.parametrize("case", ["disabled", "disconnected", "reader", "profile", "test", "parked", "forgotten"])
@@ -149,14 +129,6 @@ def test_signal_invalidated_on_context_loss(setup, signals, case):
   assert signals(10.05) is None
   assert signals(10.15, "L") is None
   controller.volatile.remove.assert_called_once_with("ControllerSignal")
-
-
-def test_late_poll_and_third_tap_cannot_replace_cancel(signals):
-  left = signals(10., "L")
-  cancel = signals(10.4, "R")
-  assert cancel["direction"] == "cancel" and cancel["id"] > left["id"]
-  assert signals(10.5, "R") == cancel
-  assert signals(10.7) is None
 
 
 @pytest.fixture
