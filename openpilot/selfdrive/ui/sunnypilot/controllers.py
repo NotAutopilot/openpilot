@@ -1,4 +1,4 @@
-"""Parked Bluetooth input setup shared by both displays."""
+"""Bluetooth input setup shared by both displays. Pairing and the preview need a parked car."""
 
 import math
 import time
@@ -7,7 +7,7 @@ from functools import partial
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AUTO_LANE_CHANGE_TIMER
 from openpilot.sunnypilot.system.controllers.actions import ACTIONS
 from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
@@ -40,6 +40,9 @@ def parked() -> bool:
   return not ui_state.started and not ui_state.ignition
 
 
+PARKED_PAGES = ("scan", "preview", "forget")
+
+
 class ControllersLayout(Widget):
   def __init__(self):
     super().__init__()
@@ -62,6 +65,8 @@ class ControllersLayout(Widget):
     self.on = False
     self.targets: dict[str, tuple[rl.Rectangle, Callable]] = {}
     self.pressed = ""
+    self.was_parked = parked()
+    self.last_touch = time.monotonic()
 
   @property
   def covers_screen(self):
@@ -85,6 +90,11 @@ class ControllersLayout(Widget):
     self.page, self.offset = page, 0
     self.last_press = time.monotonic()
     self.next_poll = 0.0
+
+  def show_event(self):
+    super().show_event()
+    self.was_parked = parked()
+    self.last_touch = time.monotonic()
 
   def hide_event(self):
     self._goto("home")
@@ -116,7 +126,7 @@ class ControllersLayout(Widget):
     self._save()
 
   def _save(self):
-    if not parked() or self.address not in (self.params.get("ControllerDevices") or {}):
+    if self.address not in (self.params.get("ControllerDevices") or {}):
       self._goto("home")
       return
     config = self.params.get("ControllerConfig") or {}
@@ -137,8 +147,6 @@ class ControllersLayout(Widget):
     self._goto("turn_signals")
 
   def _apply_signals(self):
-    if not parked():
-      return
     if self.signal_action:
       self.bindings[self.button] = self.signal_action
     else:
@@ -181,11 +189,17 @@ class ControllersLayout(Widget):
       self.button = event["button"]
 
   def _update_state(self):
-    if not parked():
-      if gui_app.get_active_widget() is self:
-        gui_app.pop_widget()
-      return
     now = time.monotonic()
+    is_parked = parked()
+    if not is_parked:
+      # This page covers the road view. Close it when the car starts or the driver stops using it.
+      idle = not self.testing and now - self.last_touch > device.interactive_timeout
+      if (self.was_parked or idle) and gui_app.get_active_widget() is self:
+        gui_app.pop_widget()
+        return
+      if self.page in PARKED_PAGES:
+        self._goto("home")
+    self.was_parked = is_parked
     if now < self.next_poll:
       return
     self.next_poll = now + (0.05 if self.page in ("map", "preview") else 0.25)
@@ -207,11 +221,13 @@ class ControllersLayout(Widget):
     return next((name for name, (rect, _) in self.targets.items() if rl.check_collision_point_rec(rl.Vector2(*pos), rect)), "")
 
   def _handle_mouse_press(self, pos):
+    self.last_touch = time.monotonic()
     self.pressed = self._target_at(pos)
 
   def _handle_mouse_release(self, pos):
     name, self.pressed = self.pressed, ""
-    if parked() and name and name == self._target_at(pos):
+    self.last_touch = time.monotonic()
+    if name and name == self._target_at(pos):
       callback = self.targets[name][1]
       self.targets.clear()
       callback()
@@ -255,11 +271,12 @@ class ControllersLayout(Widget):
 
   def _home(self):
     self._header(tr("Controllers"), gui_app.pop_widget)
-    self._button("enabled", tr("On") if self.on else tr("Off"), self._box(400, 5, 128, 40), self._toggle, ACTIVE if self.on else PANEL)
+    if parked():
+      self._button("enabled", tr("On") if self.on else tr("Off"), self._box(400, 5, 128, 40), self._toggle, ACTIVE if self.on else PANEL)
     if not self.on:
-      self._text(tr("Turn on controllers to pair and assign buttons."), self._box(12, 96, 512, 48))
+      self._text(tr("Turn on controllers to pair and assign buttons.") if parked() else tr("Park to turn on controllers."), self._box(12, 96, 512, 48))
       return
-    items = [("pair", tr("Pair a controller"), self._scan, False)]
+    items = [("pair", tr("Pair a controller"), self._scan, False)] if parked() else []
     for address, name in self.devices.items():
       state = tr("Connected") if address in self.status.get("connected", []) else tr("Offline")
       items.append((address, f"{name[:21]}  ·  {address[-5:]}  ·  {state}", partial(self._select, address), address == self.active))
@@ -267,7 +284,8 @@ class ControllersLayout(Widget):
     if self.status.get("error") and len(items) <= 3:
       self._text(self.status["error"], self._box(8, 195, 520, 41), 15, ACCENT)
     if not self.devices:
-      self._text(tr("Put your controller in pairing mode before scanning."), self._box(6, 125, 524, 45), 16, ACCENT)
+      hint = tr("Put your controller in pairing mode before scanning.") if parked() else tr("Park to pair a controller.")
+      self._text(hint, self._box(6, 125, 524, 45), 16, ACCENT)
 
   def _scan_list(self):
     self._header(tr("Pair a controller"), partial(self._goto, "home"))
@@ -380,8 +398,6 @@ class ControllersLayout(Widget):
     self.targets.clear()
     self.sx, self.sy = rect.width / 536, rect.height / 240
     rl.draw_rectangle_rec(rect, rl.BLACK)
-    if not parked():
-      return
     if self.page == "home":
       self._home()
     elif self.page == "scan":
@@ -404,7 +420,7 @@ class ControllersLayout(Widget):
       self._button("turn_signals", tr("Turn signals"), self._box(396, 5, 132, 40), self._signal_options, ACTIVE)
       self._rows([(key, label, partial(self._goto, key), False) for key, label in
                   (("preview", tr("Driving preview")), ("profiles", tr("Change layout")), ("reset", tr("Reset assignments")),
-                   ("forget", tr("Forget controller")))])
+                   ("forget", tr("Forget controller"))) if parked() or key not in PARKED_PAGES])
     elif self.page in ("reset", "forget"):
       self._header(tr("Confirm"), partial(self._goto, "options"))
       forget = self.page == "forget"

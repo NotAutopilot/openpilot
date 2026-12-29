@@ -74,6 +74,9 @@ class ControllerInput:
   def connected(self) -> bool:
     return self._fd is not None
 
+  def held(self, raw: str) -> bool:
+    return self.connected and raw in self._held
+
   def close(self) -> None:
     if self._fd is not None:
       os.close(self._fd)  # releases EVIOCGRAB

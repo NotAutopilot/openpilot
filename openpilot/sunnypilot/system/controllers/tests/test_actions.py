@@ -143,28 +143,71 @@ def cruise(setup):
   return step
 
 
-def test_cruise_single_step_no_repeats(setup, cruise):
+def sent(controller):
+  return [(round(e["time"], 3), e["step"]) for e in controller.volatile.put.call_args.args[1]["steps"]]
+
+
+def test_every_rapid_press_is_sent(setup, cruise):
   data, controller = setup
+  controller.reader.held.return_value = False
   cruise(10., "UP")
-  cruise(10.1)
+  cruise(10.05)
+  cruise(10.1, "UP")
   cruise(10.2, "DOWN")
-  controller.volatile.put.assert_called_once_with("ControllerCruise", {"time": 10., "step": 1}, block=True)
-  cruise(10.25)
+  assert sent(controller) == [(10., 1), (10.1, 1), (10.2, -1)]
+  cruise(10.5)
   controller.volatile.remove.assert_called_once_with("ControllerCruise")
-  cruise(10.49, "UP")
-  assert controller.volatile.put.call_count == 1
-  cruise(10.5, "DOWN")
-  controller.volatile.put.assert_called_with("ControllerCruise", {"time": 10.5, "step": -1}, block=True)
-  cruise(11.)
-  assert controller.volatile.put.call_count == 2
   assert "ControllerCruise" not in data
 
 
-def test_cruise_rejects_ambiguous_input(setup, cruise):
+def test_presses_between_polls_are_all_counted(setup, cruise):
   _, controller = setup
-  cruise(10., "UP", "UP")
+  controller.reader.poll.return_value = [Press("axis:0:-1", "UP", 10.), Press("axis:0:-1", "UP", 10.07), Press("key:9", "UP", 10.07)]
+  controller.step(10.05)
+  assert sent(controller) == [(10., 1), (10.07, 1)]
+
+
+@pytest.mark.parametrize("button,sign", [("UP", 1), ("DOWN", -1)])
+def test_hold_switches_to_five_with_a_limit(setup, cruise, button, sign):
+  _, controller = setup
+  controller.reader.held.return_value = True
+  cruise(10., button)
+  steps = []
+  controller.volatile.put.side_effect = lambda k, v, block: steps.append((round(v["steps"][-1]["time"], 2), v["steps"][-1]["step"]))
+  for tick in range(1, 400):
+    cruise(10. + tick / 20)
+  assert steps == [(12. + i / 2, 5 * sign) for i in range(5)]
+
+
+@pytest.mark.parametrize("end", ["release", "other_button", "disconnect"])
+def test_hold_ends(setup, cruise, end):
+  data, controller = setup
+  controller.reader.held.return_value = True
+  cruise(10., "UP")
+  if end == "release":
+    controller.reader.held.return_value = False
+  elif end == "disconnect":
+    data["ControllerPairStatus"]["connected"] = []
+  cruise(11., *(["A"] if end == "other_button" else []))
+  controller.reader.held.return_value = True
+  data["ControllerPairStatus"]["connected"] = [MAC]
+  for tick in range(100):
+    cruise(11.1 + tick / 20)
+  assert controller.volatile.put.call_count == 1
+
+
+def test_cruise_rejects_chords(setup, cruise):
+  _, controller = setup
   cruise(11., "UP", "DOWN")
   cruise(12., "UP", "A")
+  controller.volatile.put.assert_not_called()
+
+
+def test_onroad_test_mode_reports_the_button_without_acting(setup, cruise):
+  data, controller = setup
+  data["ControllerTest"] = {"until": 30.}
+  cruise(10., "UP")
+  assert data["ControllerPress"]["button"] == "UP"
   controller.volatile.put.assert_not_called()
 
 
@@ -190,18 +233,9 @@ def test_cruise_cleared_on_context_loss(setup, cruise, case):
   assert controller.volatile.put.call_count == 1
 
 
-@pytest.mark.parametrize("stamp", [None, 9.84, 10.01, float("nan"), float("inf")])
+@pytest.mark.parametrize("stamp", [None, 9.7, 11., float("nan"), float("inf")])
 def test_cruise_requires_fresh_edge_stamp(setup, cruise, stamp):
   _, controller = setup
   controller.reader.poll.return_value = [Press("axis:1:-1", "UP", stamp)]
   controller.step(10.)
   controller.volatile.put.assert_not_called()
-
-
-def test_cruise_uses_original_edge_time_for_publication_and_debounce(setup, cruise):
-  _, controller = setup
-  controller.reader.poll.return_value = [Press("axis:1:-1", "UP", 9.96)]
-  controller.step(10.)
-  controller.reader.poll.return_value = [Press("axis:1:-1", "UP", 10.45)]
-  controller.step(10.55)
-  controller.volatile.put.assert_called_once_with("ControllerCruise", {"time": 9.96, "step": 1}, block=True)

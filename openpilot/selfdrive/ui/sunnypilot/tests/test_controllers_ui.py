@@ -131,7 +131,7 @@ class TestControllersUI(OpenpilotTestCase):
     draw(layout)
     pop.assert_called_once()
     assert params["ControllerPairRequest"]["action"] == "cancel"
-    assert not layout.targets
+    assert layout.page == "home"
 
   def test_forgotten_device_cannot_be_reactivated(self, layout):
     tap(layout, "row-" + PAD)
@@ -180,6 +180,35 @@ class TestControllersUI(OpenpilotTestCase):
     params.pop("ControllerPress")
     assert params == before
 
+
+  def test_onroad_assignments_without_parked_pages(self, layout, mocker):
+    ui.ui_state.started = ui.ui_state.ignition = True
+    mocker.patch.object(ui, "device", SimpleNamespace(interactive_timeout=10))
+    mocker.patch.object(ui.gui_app, "get_active_widget", return_value=layout)
+    pop = mocker.patch.object(ui.gui_app, "pop_widget", side_effect=layout.hide_event)
+    layout.show_event()
+    draw(layout)
+    assert set(layout.targets) == {"back", "row-" + PAD}
+    tap(layout, "row-" + PAD)
+    tap(layout, "row-zero2")
+    tap(layout, "key-L")
+    tap(layout, "assign")
+    tap(layout, "row-bookmark")
+    assert layout.params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"L": "bookmark"}
+    tap(layout, "options")
+    assert not {"row-preview", "row-forget"} & set(layout.targets)
+    layout._goto("scan")
+    draw(layout)
+    assert layout.page == "home"
+    # The road view returns once the driver stops using the page, but not during a button test.
+    layout.address, layout.testing, layout.until = PAD, "test", time.monotonic() + 20
+    layout.page = "map"
+    layout.last_touch -= 11
+    draw(layout)
+    pop.assert_not_called()
+    layout.testing = ""
+    draw(layout)
+    pop.assert_called_once()
 
   def test_signal_preset_is_opt_in_and_preserves_other_assignments(self, layout):
     params = layout.params

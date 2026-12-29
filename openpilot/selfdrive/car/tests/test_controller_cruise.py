@@ -27,8 +27,9 @@ def drive():
     return e.pedal_speed_kph
 
   tick(10.)
-  memory["ControllerCruise"] = {"time": 10.05, "step": 1}
-  return tick, state, e, cs, memory["ControllerCruise"]
+  request = {"time": 10.05, "since": 10.05, "step": 1}
+  memory["ControllerCruise"] = {"steps": [request]}
+  return tick, state, e, cs, request
 
 
 @pytest.mark.parametrize("units,step,expected", [("KPH", 1, 81.), ("KPH", -1, 79.), ("MPH", 1, 81.609344), ("MPH", -1, 78.390656)])
@@ -37,8 +38,6 @@ def test_single_step(drive, units, step, expected):
   state.speed_units, request["step"] = units, step
   assert tick(10.06) == pytest.approx(expected)
   assert tick(10.12) == pytest.approx(expected)
-  request["time"] = 10.16
-  assert tick(10.18) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("obj,key,value", [
@@ -56,7 +55,7 @@ def test_rejected_press_never_deferred(drive, obj, key, value):
   assert tick(10.11) == 80.
 
 
-@pytest.mark.parametrize("field,value", [("time", 9.), ("time", 11.), ("time", float("nan")), ("step", True), ("step", 2)])
+@pytest.mark.parametrize("field,value", [("time", 9.), ("time", 11.), ("since", 9.), ("since", 10.06), ("time", float("nan")), ("step", True), ("step", 2)])
 def test_bad_packet(drive, field, value):
   drive[4][field] = value
   assert drive[0](10.06) == 80.
@@ -77,7 +76,7 @@ def test_host_no_entry_blocks_only_inactive_cruise(drive):
   assert tick(10.06) == 81.
   e.enableLongControl = False
   tick(10.6)
-  request["time"] = 10.65
+  request["time"] = request["since"] = 10.65
   assert tick(10.66) == 81.
 
 
@@ -93,3 +92,25 @@ def test_missing_target_starts_from_current_speed_like_the_stalk(drive):
 def test_existing_limit(drive):
   drive[2]._set_pedal_speed(145.)
   assert drive[0](10.06) == 145.
+
+
+def test_rapid_presses_each_count_once(drive):
+  tick, _, _, _, request = drive
+  for i, stamp in enumerate((10.12, 10.22)):
+    request.update(time=stamp, since=stamp)
+    assert tick(stamp + 0.02) == 81. + i
+    assert tick(stamp + 0.061) == 81. + i
+
+
+def test_hold_interrupted_by_brake_does_not_resume(drive):
+  tick, state, _, _, request = drive
+  request.update(time=10.05, step=1)
+  assert tick(10.06) == 81.
+  request.update(time=10.12, step=5)
+  assert tick(10.13) == 86.
+  state.real_brake_pressed = True
+  tick(10.2)
+  state.real_brake_pressed = False
+  tick(10.3)
+  request["time"] = 10.35
+  assert tick(10.36) == 86.

@@ -9,7 +9,7 @@ import time
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.connect_phone import start_connect_phone
-from openpilot.selfdrive.ui.sunnypilot.controllers import ControllersLayout, parked
+from openpilot.selfdrive.ui.sunnypilot.controllers import ControllersLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.system.ble import grants
 from openpilot.sunnypilot.system.ble.connect_phone import display_name, remove_phone
@@ -45,7 +45,6 @@ class BluetoothLayoutMici(NavScroller):
     self._last_poll = float("-inf")
 
     controllers = BigButton(tr("controllers"), "")
-    controllers.set_enabled(parked)
     controllers.set_click_callback(lambda: gui_app.push_widget(ControllersLayout()))
     self._scroller.add_widgets([self._bluetooth_toggle, self._connect_phone_btn, self._phones_btn, controllers])
 

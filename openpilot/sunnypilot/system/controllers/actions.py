@@ -1,5 +1,6 @@
 """Local controller actions and short-lived Pre-AP requests."""
 import time
+from dataclasses import dataclass
 
 from openpilot.sunnypilot.system.controllers.input import ControllerInput
 from openpilot.sunnypilot.system.controllers.profiles import PROFILES, zero2_switch_keys
@@ -12,6 +13,21 @@ ACTIONS = {
 _CRUISE_STEPS = {"cruise_up": 1, "cruise_down": -1}
 _DIRECTIONS = {"signal_left": "left", "signal_right": "right", "signal_cancel": "cancel"}
 _VISUALS = {"rainbow": "RainbowMode", "signals": "ShowTurnSignals"}
+
+CRUISE_FRESH = 0.25  # seconds a step stays usable
+HOLD_DELAY = 2.0  # seconds held before larger steps
+HOLD_INTERVAL = 0.5
+HOLD_STEP = 5
+HOLD_REPEATS_MAX = 5  # a lost release must not run on
+
+
+@dataclass
+class Hold:
+  raw: str
+  step: int
+  since: float
+  next_at: float
+  repeats: int = 0
 
 
 def _dict(value):
@@ -28,12 +44,43 @@ class Controller:
     self.context = None
     self.last_action = 0.
     self.last_cruise = 0.
-    self.cruise_pending = False
+    self.cruise_steps: list[dict] = []
+    self.hold: Hold | None = None
 
   def _clear_cruise(self):
-    if self.cruise_pending:
+    self.hold = None
+    if self.cruise_steps:
+      self.cruise_steps = []
       self.volatile.remove("ControllerCruise")
-      self.cruise_pending = False
+
+  def _update_cruise(self, now: float, action: str | None, presses: list):
+    """Queue every press, then larger steps while the button stays down."""
+    fresh = []
+    if presses:
+      self.hold = None
+    if action in _CRUISE_STEPS:
+      step = _CRUISE_STEPS[action]
+      # One button can report as two inputs. Count only the first.
+      stamps = [edge.stamp for edge in presses if edge.raw == presses[0].raw and type(edge.stamp) is float and edge.stamp > self.last_cruise]
+      fresh = [{"time": stamp, "since": stamp, "step": step} for stamp in stamps if 0 <= now - stamp <= CRUISE_FRESH]
+      if fresh:
+        self.last_cruise = fresh[-1]["time"]
+        self.hold = Hold(presses[0].raw, step, self.last_cruise, self.last_cruise + HOLD_DELAY)
+    elif self.hold is not None:
+      hold = self.hold
+      if not self.reader.held(hold.raw) or hold.repeats >= HOLD_REPEATS_MAX:
+        self.hold = None
+      elif now >= hold.next_at:
+        fresh = [{"time": now, "since": hold.since, "step": hold.step * HOLD_STEP}]
+        self.last_cruise = now
+        hold.next_at = now + HOLD_INTERVAL
+        hold.repeats += 1
+    steps = [step for step in self.cruise_steps if now - step["time"] <= CRUISE_FRESH] + fresh
+    if fresh:
+      self.volatile.put("ControllerCruise", {"steps": steps}, block=True)
+    elif self.cruise_steps and not steps:
+      self.volatile.remove("ControllerCruise")
+    self.cruise_steps = steps
 
   def _clear_signal(self):
     if self.signal is not None:
@@ -55,8 +102,6 @@ class Controller:
       self._clear_signal()
 
   def step(self, now: float):
-    if now - self.last_cruise >= 0.15:
-      self._clear_cruise()
     p = self.params
     config = _dict(p.get("ControllerConfig"))
     address = config.get("address")
@@ -92,7 +137,7 @@ class Controller:
       self._clear_cruise()
       return
     press = presses[0] if len({edge.button for edge in presses}) == 1 else None
-    if parked and press is not None:
+    if (parked or testing) and press is not None:
       p.put("ControllerPress", {"raw": press.raw, "button": press.button, "time": now, "address": address})
       return
 
@@ -107,15 +152,11 @@ class Controller:
     if len(presses) > 1 and any(bindings.get(edge.button) in tuple(_DIRECTIONS) for edge in presses if edge.button):
       direction = "cancel"
     self._update_signal(now, direction)
+    # The press can be newer than the start of this step.
+    self._update_cruise(max([now, *(edge.stamp for edge in presses if type(edge.stamp) is float and edge.stamp - now < 0.25)]), action, presses)
     if direction or not isinstance(action, str) or action not in ACTIONS or not action:
       return
     if action in _CRUISE_STEPS:
-      # Only one fresh down edge. No alias pairs, chords, repeats or heartbeat.
-      stamp = presses[0].stamp if len(presses) == 1 else None
-      if type(stamp) is float and 0 <= now - stamp <= 0.15 and stamp - self.last_cruise >= 0.5:
-        self.last_cruise = stamp
-        self.cruise_pending = True
-        self.volatile.put("ControllerCruise", {"time": stamp, "step": _CRUISE_STEPS[action]}, block=True)
       return
     if now - self.last_action < 0.5:
       return

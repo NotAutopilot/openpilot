@@ -136,3 +136,16 @@ def test_preserves_edge_stamp_across_split_report(device):
   assert not device.poll(ADDRESS, "zero2")
   press, = device.poll(ADDRESS, "zero2")
   assert press.stamp == pytest.approx(100.012345, abs=1e-8)
+
+
+def test_held_until_release_or_disconnect(device):
+  device.poll(ADDRESS, "zero2")
+  hid.os.read.side_effect = [report((1, 34, 1)), report((1, 34, 0)), report((1, 34, 1), stamp=100), b""]
+  device.poll(ADDRESS, "zero2")
+  assert device.held("key:34") and not device.held("key:35")
+  device.poll(ADDRESS, "zero2")
+  assert not device.held("key:34")
+  device.poll(ADDRESS, "zero2")
+  assert device.held("key:34")
+  device.poll(ADDRESS, "zero2")
+  assert not device.held("key:34")
