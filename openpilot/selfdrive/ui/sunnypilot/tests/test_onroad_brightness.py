@@ -19,9 +19,9 @@ MICI_FLOOR, TIZI_FLOOR = BACKLIGHT_MIN * 0.6, BACKLIGHT_MIN  # upstream's BRIGHT
 AlertSize = log.SelfdriveState.AlertSize
 
 
-def state(setting: int, alert=AlertSize.none, timer: int = 0):
+def state(setting: int, alert=AlertSize.none, timer: int = 0, dark: bool = False):
   ss = log.SelfdriveState.new_message(alertSize=alert)
-  return SimpleNamespace(started=True, onroad_brightness=setting, onroad_brightness_timer=timer, sm={'selfdriveState': ss})
+  return SimpleNamespace(started=True, onroad_brightness=setting, onroad_brightness_timer=timer, dark_mode=dark, sm={'selfdriveState': ss})
 
 
 def manual(percent: int) -> int:
@@ -56,3 +56,15 @@ class TestOnroadBrightness(OpenpilotTestCase):
     assert DeviceSP.set_onroad_brightness(state(manual(20), timer=5), True, 70.0, MICI_FLOOR, BACKLIGHT_MIN) == 70.0
     assert DeviceSP.set_onroad_brightness(state(manual(20)), True, 70.0, MICI_FLOOR, BACKLIGHT_MIN) == 20.0
     assert DeviceSP.set_onroad_brightness(state(OnroadBrightness.AUTO_DARK, timer=5), True, 10.0, MICI_FLOOR, BACKLIGHT_MIN) == BACKLIGHT_MIN
+
+  @parameterized.expand([
+    (OnroadBrightness.AUTO, 0, 10.0), (OnroadBrightness.AUTO, 5, 10.0), (OnroadBrightness.AUTO_DARK, 5, 10.0),
+    (manual(100), 0, 10.0), (manual(5), 0, 5.0), (OnroadBrightness.SCREEN_OFF, 0, 0.0),
+  ])
+  def test_dark_mode_only_ever_darkens(self, setting, timer, expected):
+    assert DeviceSP.set_onroad_brightness(state(setting, timer=timer, dark=True), True, 70.0, TIZI_FLOOR, BACKLIGHT_MIN) == expected
+
+  def test_alerts_brighten_dark_mode(self):
+    for size in (AlertSize.small, AlertSize.mid, AlertSize.full):
+      for auto in (10.0, 70.0):
+        assert DeviceSP.set_onroad_brightness(state(OnroadBrightness.AUTO, size, dark=True), True, auto, TIZI_FLOOR, BACKLIGHT_MIN) == max(TIZI_FLOOR, auto)

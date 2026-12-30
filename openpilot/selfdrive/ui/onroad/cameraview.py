@@ -148,6 +148,10 @@ class CameraView(Widget):
     x_offset += transform[0, 2] * rect.width / 2
     y_offset += transform[1, 2] * rect.height / 2
 
+    if self._hide_frame():
+      rl.draw_rectangle_rec(rect, rl.BLACK)
+      return
+
     dst_rect = rl.Rectangle(x_offset, y_offset, scale_x, scale_y)
 
     curve, saturation = self._frame_color()
@@ -159,6 +163,10 @@ class CameraView(Widget):
   def _draw_placeholder(self, rect: rl.Rectangle):
     if self._placeholder_color:
       rl.draw_rectangle_rec(rect, self._placeholder_color)
+
+  def _hide_frame(self) -> bool:
+    """Draw black in place of the frame. The stream and its transform stay current."""
+    return False
 
   def _frame_color(self) -> tuple[np.ndarray, float]:
     """the frame's per channel curve and saturation"""

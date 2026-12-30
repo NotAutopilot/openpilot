@@ -193,7 +193,10 @@ def test_preap_stalk_selects_personality_only_on_movement(start_selfdrived, monk
     assert sd.personality == expected
     assert sd.events.has(EventName.personalityChanged)
 
-  sd.personality = personality.standard  # Screen selection while the dial stays still.
+  sd.personality = personality.standard  # Screen or controller selection while the dial stays still.
+  sample(1)
+  assert sd.personality == personality.standard
+  assert sd.events.has(EventName.personalityChanged)  # Shown once.
   for position in (1, 4, 5, 6, 7, 0, 1):
     sample(position)
     assert sd.personality == personality.standard

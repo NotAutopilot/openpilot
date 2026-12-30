@@ -9,6 +9,7 @@ import math
 import raylib_nb as rl
 import time
 from dataclasses import dataclass
+from openpilot.selfdrive.ui.sunnypilot.controller_icon import draw_controller_icon
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.sunnypilot.sunnylink.api import UNREGISTERED_SUNNYLINK_DONGLE_ID
 from openpilot.sunnypilot.system.ble.connect_phone import phone_indicator, read_status
@@ -27,6 +28,7 @@ CHESTNUT_ICON_HEIGHT = 133
 BT_ICON_SIZE = 30
 BT_ICON_X = 250  # right of the signal dots, clear of the mic indicator
 BT_ICON_Y = 195
+CONTROLLER_ICON = (253, 254, 36)  # below the Bluetooth icon
 BT_POLL_SECONDS = 1.0
 BT_WAITING_OPACITY = 0.35
 
@@ -73,6 +75,8 @@ class SidebarSP:
     self._bt_polled_at = float("-inf")
 
   def _draw_bluetooth_indicator(self, rect: rl.Rectangle):
+    x, y, width = CONTROLLER_ICON
+    draw_controller_icon(rect.x + x, rect.y + y, width)
     now = time.monotonic()
     if now - self._bt_polled_at >= BT_POLL_SECONDS:
       self._bt_polled_at = now

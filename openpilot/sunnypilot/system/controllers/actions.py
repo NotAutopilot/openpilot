@@ -5,14 +5,36 @@ from dataclasses import dataclass
 from openpilot.sunnypilot.system.controllers.input import ControllerInput
 from openpilot.sunnypilot.system.controllers.profiles import PROFILES, zero2_switch_keys
 
+
+@dataclass(frozen=True)
+class Action:
+  label: str
+  group: str
+  help: str
+
+
+SPEED, SIGNAL, DRIVE, DISPLAY = "Speed", "Turn signals", "Drive", "Display"
 ACTIONS = {
-  "": "Unassigned", "bookmark": "Bookmark drive", "rainbow": "Toggle rainbow path", "signals": "Toggle turn signal display",
-  "cruise_up": "Cruise speed +1", "cruise_down": "Cruise speed -1",
-  "signal_left": "Left turn signal", "signal_right": "Right turn signal", "signal_cancel": "Cancel turn signal",
+  "cruise_up": Action("Speed up", SPEED, "Adds 1. Hold for 5 at a time."),
+  "cruise_down": Action("Speed down", SPEED, "Drops 1. Hold for 5 at a time."),
+  "signal_left": Action("Left signal", SIGNAL, "Works like tapping the stalk."),
+  "signal_right": Action("Right signal", SIGNAL, "Works like tapping the stalk."),
+  "signal_cancel": Action("Cancel signal", SIGNAL, "Also stops a lane change."),
+  "personality": Action("Driving style", DRIVE, "Relaxed, standard, aggressive."),
+  "bookmark": Action("Bookmark", DRIVE, "Saves this moment of the drive."),
+  "dark": Action("Dark mode", DISPLAY, "Dims screen, hides camera."),
+  "signals": Action("Signal icons", DISPLAY, "Shows or hides turn signals."),
+  "rainbow": Action("Rainbow path", DISPLAY, "Turns the rainbow on or off."),
+  "radar": Action("Radar display", DISPLAY, "Shows or hides radar tracks."),
+  "torque_bar": Action("Steering bar", DISPLAY, "Shows or hides steering effort."),
+  "road_name": Action("Road name", DISPLAY, "Needs downloaded maps."),
+  "developer": Action("Developer info", DISPLAY, "Off, bottom, right, both."),
 }
 _CRUISE_STEPS = {"cruise_up": 1, "cruise_down": -1}
 _DIRECTIONS = {"signal_left": "left", "signal_right": "right", "signal_cancel": "cancel"}
-_VISUALS = {"rainbow": "RainbowMode", "signals": "ShowTurnSignals"}
+_TOGGLES = {"dark": "OnroadDarkMode", "rainbow": "RainbowMode", "signals": "ShowTurnSignals",
+            "radar": "NAPRadarHud", "torque_bar": "TorqueBar", "road_name": "RoadNameToggle"}
+_CYCLES = {"personality": ("LongitudinalPersonality", -1, 3), "developer": ("DevUIInfo", 1, 4)}  # param, step, count
 
 CRUISE_FRESH = 0.25  # seconds a step stays usable
 HOLD_DELAY = 2.0  # seconds held before larger steps
@@ -154,7 +176,7 @@ class Controller:
     self._update_signal(now, direction)
     # The press can be newer than the start of this step.
     self._update_cruise(max([now, *(edge.stamp for edge in presses if type(edge.stamp) is float and edge.stamp - now < 0.25)]), action, presses)
-    if direction or not isinstance(action, str) or action not in ACTIONS or not action:
+    if direction or not isinstance(action, str) or action not in ACTIONS:
       return
     if action in _CRUISE_STEPS:
       return
@@ -163,9 +185,12 @@ class Controller:
     self.last_action = now
     if action == "bookmark":
       p.put("ControllerBookmark", {"time": now})
-    elif action in _VISUALS:
-      key = _VISUALS[action]
+    elif action in _TOGGLES:
+      key = _TOGGLES[action]
       p.put_bool(key, not p.get_bool(key))
+    elif action in _CYCLES:
+      key, step, count = _CYCLES[action]
+      p.put(key, (p.get(key, return_default=True) + step) % count)
 
 
 def main():

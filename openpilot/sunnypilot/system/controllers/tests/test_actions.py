@@ -2,7 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from openpilot.sunnypilot.system.controllers.actions import Controller
+from openpilot.sunnypilot.system.controllers import actions
+from openpilot.sunnypilot.system.controllers.actions import ACTIONS, Controller
 from openpilot.sunnypilot.system.controllers.input import Press
 
 MAC = "22:33:44:55:66:77"
@@ -13,7 +14,7 @@ def setup():
   data = {"ControllerDevices": {MAC: "Gamepad"}, "ControllerPairStatus": {"connected": [MAC]},
           "ControllersEnabled": True, "IsOffroad": False,
           "ControllerConfig": {"address": MAC, "profiles": {MAC: {"profile": "xbox", "bindings": {"A": "bookmark", "LT": "signals"}}}}}
-  params = Mock(get=data.get, get_bool=lambda k: bool(data.get(k)), put=data.__setitem__, put_bool=data.__setitem__)
+  params = Mock(get=lambda k, **_: data.get(k), get_bool=lambda k: bool(data.get(k)), put=data.__setitem__, put_bool=data.__setitem__)
   return data, Controller(params, Mock(connected=True, poll=Mock(return_value=[Press("key:304", "A")])), Mock())
 
 
@@ -61,17 +62,27 @@ def test_unknown_binding_cannot_write_params(setup):
   assert "DoReboot" not in data and "ControllerBookmark" not in data
 
 
-def test_preview_duplicate_and_disconnect():
-  from openpilot.sunnypilot.system.controllers.preview import DrivingPreview
-  demo = DrivingPreview(metric=True)
-  demo.update(1., True, "UP")
-  demo.update(1., True, "UP")
-  demo.update(float("nan"), True, "DOWN")
-  assert demo.speed == "81 km/h"
-  demo.update(3., True, "L")
-  assert demo.signal == "left"
-  demo.update(4., False, "DOWN")
-  assert demo.signal is None and demo.speed == "81 km/h"
+@pytest.mark.parametrize("action,key,values", [
+  ("dark", "OnroadDarkMode", [True, False]), ("radar", "NAPRadarHud", [True, False]),
+  ("torque_bar", "TorqueBar", [True, False]), ("road_name", "RoadNameToggle", [True, False]),
+  ("personality", "LongitudinalPersonality", [0, 2, 1, 0]), ("developer", "DevUIInfo", [1, 2, 3, 0]),
+])
+def test_setting_actions(setup, action, key, values):
+  data, controller = setup
+  if key in ("LongitudinalPersonality", "DevUIInfo"):
+    data[key] = 1 if action == "personality" else 0
+  data["ControllerConfig"]["profiles"][MAC]["bindings"]["A"] = action
+  for i, value in enumerate(values):
+    controller.step(10. + i)
+    assert data[key] == value
+
+
+def test_every_action_is_handled():
+  handled = actions._CRUISE_STEPS.keys() | actions._DIRECTIONS.keys() | actions._TOGGLES.keys() | actions._CYCLES.keys() | {"bookmark"}
+  assert handled == ACTIONS.keys()
+  from openpilot.common.params import Params
+  for key in (*actions._TOGGLES.values(), *(param for param, _, _ in actions._CYCLES.values())):
+    Params().get(key)  # raises on an unknown key
 
 
 @pytest.fixture

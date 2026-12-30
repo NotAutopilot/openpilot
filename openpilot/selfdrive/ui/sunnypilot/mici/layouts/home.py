@@ -10,6 +10,7 @@ import time
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.selfdrive.ui.sunnypilot.controller_icon import ControllerIcon
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.sunnypilot.system.ble.connect_phone import phone_indicator, read_status
 from openpilot.system.ui.lib.application import FontWeight
@@ -28,6 +29,9 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     self._bluetooth_icon.set_visible(False)
     self._bt_polled_at = float("-inf")
     self._status_bar_layout.add_widget(self._bluetooth_icon)
+    self._controller_icon = ControllerIcon(54)
+    self._controller_icon.set_visible(lambda: ui_state.controller_state != "hidden")
+    self._status_bar_layout.add_widget(self._controller_icon)
 
   def _update_state(self):
     super()._update_state()

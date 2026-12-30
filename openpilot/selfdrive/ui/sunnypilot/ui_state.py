@@ -16,11 +16,13 @@ from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_s
 from openpilot.sunnypilot.selfdrive.ui.engagement import engagement_status
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.sunnypilot.system.controllers.status import controller_indicator
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
 
 MADSState = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
 
 ONROAD_BRIGHTNESS_TIMER_PAUSED = -1
+DARK_MODE_BRIGHTNESS = 10.0  # percent
 
 
 class OnroadTimerStatus(Enum):
@@ -57,7 +59,9 @@ class UIStateSP:
     self.active_runner_tinygrad: bool = False
     self.blindspot: bool = False
     self.chevron_metrics = None
+    self.controller_state: str = "hidden"
     self.custom_interactive_timeout: int = 0
+    self.dark_mode: bool = False
     self.developer_ui = None
     self.hide_v_ego_ui: bool = False
     self.onroad_brightness: int = 0
@@ -146,7 +150,9 @@ class UIStateSP:
     self.chestnut_compiled = self.chestnut_compiled or self.model_runner_tinygrad
     self.blindspot = self.params.get_bool("BlindSpot")
     self.chevron_metrics = self.params.get("ChevronInfo")
+    self.controller_state = controller_indicator(self.params)
     self.custom_interactive_timeout = self.params.get("InteractivityTimeout", return_default=True)
+    self.dark_mode = self.params.get_bool("OnroadDarkMode")
     self.developer_ui = self.params.get("DevUIInfo")
     self.hide_v_ego_ui = self.params.get_bool("HideVEgoUI")
     self.onroad_brightness = int(float(self.params.get("OnroadScreenOffBrightness", return_default=True)))
@@ -260,6 +266,12 @@ class DeviceSP:
     if _ui_state.sm['selfdriveState'].alertSize != log.SelfdriveState.AlertSize.none:
       return max(auto_floor, cur_brightness)
 
+    brightness = DeviceSP._onroad_brightness_setting(_ui_state, cur_brightness, backlight_min)
+    # Touching the screen does not brighten dark mode. A darker setting still applies.
+    return min(brightness, DARK_MODE_BRIGHTNESS) if _ui_state.dark_mode else brightness
+
+  @staticmethod
+  def _onroad_brightness_setting(_ui_state, cur_brightness: float, backlight_min: float) -> float:
     if _ui_state.onroad_brightness_timer != 0:
       if _ui_state.onroad_brightness == OnroadBrightness.AUTO_DARK:
         return max(backlight_min, cur_brightness)

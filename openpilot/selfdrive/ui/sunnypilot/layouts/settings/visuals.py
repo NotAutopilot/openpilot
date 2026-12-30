@@ -28,6 +28,12 @@ class VisualsLayout(Widget):
 
   def _initialize_items(self):
     self._toggle_defs = {
+      "OnroadDarkMode": (
+        lambda: tr("Dark Mode"),
+        tr("For driving at night. Dims the screen and hides the camera picture while driving. " +
+           "The path and speed stay on screen, and alerts brighten it."),
+        None,
+      ),
       "BlindSpot": (
         lambda: tr("Show Blind Spot Warnings"),
         tr("Enabling this will display warnings when a vehicle is detected in your " +

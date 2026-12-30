@@ -115,4 +115,7 @@ def test_auto_lane_change_has_no_controller_confirmation():
 
 
 def test_live_bindings_include_signals_and_cruise_steps_without_steering():
-  assert set(ACTIONS) == {"", "bookmark", "rainbow", "signals", "signal_left", "signal_right", "signal_cancel", "cruise_up", "cruise_down"}
+  assert set(ACTIONS) == {
+    "cruise_up", "cruise_down", "signal_left", "signal_right", "signal_cancel", "personality", "bookmark", "dark",
+    "signals", "rainbow", "radar", "torque_bar", "road_name", "developer",
+  }

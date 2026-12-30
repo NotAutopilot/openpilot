@@ -24,7 +24,8 @@ def layout(mocker):
   params = FakeParams(ControllersEnabled=True, ControllerDevices={PAD: "Zero 2"})
   mocker.patch.object(ui, "ui_state", SimpleNamespace(params=params, ignition=False, started=False))
   mocker.patch.object(ui.ControllersLayout, "_text")
-  mocker.patch.object(rl, "draw_line_ex")
+  for name in ("draw_line_ex", "begin_scissor_mode", "end_scissor_mode"):
+    mocker.patch.object(rl, name)
   mocker.patch.object(rl, "draw_rectangle_rec")
   mocker.patch.object(rl, "draw_rectangle_rounded")
   widget = ui.ControllersLayout()
@@ -43,10 +44,23 @@ def draw(widget):
 
 def tap(widget, key):
   draw(widget)
+  if key not in widget.targets:
+    widget.scroll.set_offset(0.)
+    widget.reveal = key.removeprefix("row-")
+    draw(widget)
   rect, _ = widget.targets[key]
   pos = MousePos(rect.x + rect.width / 2, rect.y + rect.height / 2)
   widget._handle_mouse_press(pos)
   widget._handle_mouse_release(pos)
+
+
+def press(widget, button, raw="key:1"):
+  widget.params["ControllerPress"] = {"raw": raw, "button": button, "time": time.monotonic(), "address": PAD}
+  draw(widget)
+
+
+def saved(widget):
+  return widget.params["ControllerConfig"]["profiles"][PAD]
 
 
 class TestControllersUI(OpenpilotTestCase):
@@ -61,31 +75,67 @@ class TestControllersUI(OpenpilotTestCase):
   def check_profile(self, layout, size, profile):
     layout.set_rect(rl.Rectangle(0, 0, *size))
     tap(layout, "row-" + PAD)
-    draw(layout)
-    if "row-" + profile not in layout.targets:
-      tap(layout, ui.tr("Next"))
     tap(layout, "row-" + profile)
     config = layout.params["ControllerConfig"]
     assert config["address"] == PAD and config["profiles"][PAD]["profile"] == profile
-    draw(layout)
+    assert layout.page == "setup" and not layout.bindings
+    tap(layout, "back")
     for button in ui.ZERO2_BUTTONS if profile == "zero2" else ui.BUTTONS:
       tap(layout, "key-" + button)
-      assert layout.button == button
+      assert layout.button == button and layout.page == "pick"
 
     tap(layout, "key-L")
-    tap(layout, "assign")
-    action = next(key for key in ui.ACTIONS if key)
-    tap(layout, "row-" + action)
-    assert layout.params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"L": action}
-    tap(layout, "assign")
+    for action in ui.ACTIONS:
+      tap(layout, "row-" + action)
+      assert saved(layout)["bindings"] == {"L": action}
     tap(layout, "row-")
-    assert not layout.params["ControllerConfig"]["profiles"][PAD]["bindings"]
+    assert not saved(layout)["bindings"]
+    tap(layout, "done")
+    assert layout.page == "map"
 
-  def test_learn_test_and_reset(self, layout):
+  def test_list_shows_every_button_and_scrolls(self, layout):
+    names = list(ui.ACTIONS)[:len(ui.ZERO2_BUTTONS)]
+    bindings = dict(zip(ui.ZERO2_BUTTONS, names, strict=True))
+    layout.params["ControllerConfig"] = {"profiles": {PAD: {"profile": "zero2", "bindings": bindings, "learned": {}}}}
+    tap(layout, "row-" + PAD)
+    draw(layout)
+    last = "row-" + names[-1]
+    assert "row-" + names[0] in layout.targets and last not in layout.targets
+    layout.scroll.set_offset(-10000)
+    draw(layout)
+    layout.scroll.set_offset(-(len(names) * 45 - 5 - 164))
+    draw(layout)
+    assert last in layout.targets and "row-" + names[0] not in layout.targets
+    tap(layout, last)
+    assert layout.page == "pick" and layout.bindings[layout.button] == names[-1]
+    # The current choice is in view when the list opens.
+    draw(layout)
+    assert last in layout.targets
+
+  def test_quick_setup_replaces_buttons_and_keeps_fixes(self, layout):
+    layout.params["ControllerConfig"] = {"profiles": {PAD: {"profile": "zero2", "bindings": {"L": "rainbow"}, "learned": {"key:309": "R"}}}}
+    tap(layout, "row-" + PAD)
+    tap(layout, "setup")
+    assert layout.bindings == {"L": "rainbow"}
+    tap(layout, "back")
+    assert saved(layout)["bindings"] == {"L": "rainbow"}
+    tap(layout, "setup")
+    tap(layout, "apply")
+    assert saved(layout) == {"profile": "zero2", "bindings": ui.SUGGESTED, "learned": {"key:309": "R"}}
+    assert set(ui.SUGGESTED.values()) <= ui.ACTIONS.keys()
+
+  def test_press_fix_try_and_clear(self, layout):
     tap(layout, "row-" + PAD)
     tap(layout, "row-zero2")
+    tap(layout, "back")
+    press(layout, "X")
+    assert layout.page == "pick" and layout.button == "X"
+    tap(layout, "back")
+    tap(layout, "more")
+    tap(layout, "row-fix")
+    press(layout, "Y")
+    assert layout.page == "fix" and not layout.testing
     tap(layout, "key-L")
-    tap(layout, "learn")
     event = {"raw": "key:222", "button": "B", "time": time.monotonic(), "address": "other"}
     layout.params["ControllerPress"] = event
     draw(layout)
@@ -96,19 +146,22 @@ class TestControllersUI(OpenpilotTestCase):
     assert not layout.learned
     event["time"] = time.monotonic()
     draw(layout)
-    assert layout.learned == {"key:222": "L"}
+    assert layout.learned == {"key:222": "L"} and layout.page == "map"
     assert "ControllerTest" not in layout.params
-    tap(layout, "test")
-    event["time"] = time.monotonic()
-    draw(layout)
+    tap(layout, "more")
+    tap(layout, "row-try")
+    assert "ControllerTest" in layout.params
+    before = deepcopy(layout.params["ControllerConfig"])
+    press(layout, "B")
     assert layout.button == "B" and set(layout.targets) == {"back", "stop"}
+    assert layout.params["ControllerConfig"] == before
     layout.until = time.monotonic() - 1
     draw(layout)
     assert "ControllerTest" not in layout.params
-    tap(layout, "options")
+    tap(layout, "more")
     tap(layout, "row-reset")
     tap(layout, "confirm")
-    assert layout.params["ControllerConfig"]["profiles"][PAD] == {"profile": "zero2", "bindings": {}, "learned": {}}
+    assert saved(layout) == {"profile": "zero2", "bindings": {}, "learned": {}}
 
   def test_pairing_and_ignition(self, layout, mocker):
     params = layout.params
@@ -142,45 +195,6 @@ class TestControllersUI(OpenpilotTestCase):
     assert not layout.params["ControllerConfig"]
     assert layout.page == "home"
 
-  def test_parked_preview_isolated_from_live_actions(self, layout, mocker):
-    params = layout.params
-    params["ControllerDevices"][PAD] = "Pro Controller"
-    params["ControllerPairStatus"] = {"connected": [PAD]}
-    tap(layout, "row-" + PAD)
-    tap(layout, "row-zero2")
-    assert layout.bindings == {"Y": "bookmark", "X": "signals", "SELECT": "rainbow"}
-    tap(layout, "options")
-    tap(layout, "row-preview")
-    before = deepcopy(params)
-
-    def press(button):
-      params["ControllerPress"] = {"button": button, "time": time.monotonic(), "address": PAD}
-      draw(layout)
-
-    press("UP")
-    draw(layout)
-    assert layout.preview.speed == "51 mph"
-    press("LEFT")
-    assert layout.preview.cruise.gap_seconds == 1.25
-    now = time.monotonic()
-    mocker.patch.object(ui, "time", SimpleNamespace(monotonic=lambda: now))
-    now += .1
-    params["ControllerPress"] = {"button": "L", "time": now, "address": PAD}
-    draw(layout)
-    assert layout.preview.signal == "left"
-    mocker.patch.object(ui, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + 3))
-    now += .1
-    tap(layout, "nudge")
-    assert layout.preview.message == "Confirmed left"
-    tap(layout, "R")
-    tap(layout, "L")
-    assert layout.preview.message == "Cancelled"
-    tap(layout, "back")
-    assert layout.preview is None
-    params.pop("ControllerPress")
-    assert params == before
-
-
   def test_onroad_assignments_without_parked_pages(self, layout, mocker):
     ui.ui_state.started = ui.ui_state.ignition = True
     mocker.patch.object(ui, "device", SimpleNamespace(interactive_timeout=10))
@@ -191,12 +205,14 @@ class TestControllersUI(OpenpilotTestCase):
     assert set(layout.targets) == {"back", "row-" + PAD}
     tap(layout, "row-" + PAD)
     tap(layout, "row-zero2")
+    tap(layout, "back")
     tap(layout, "key-L")
-    tap(layout, "assign")
     tap(layout, "row-bookmark")
-    assert layout.params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"L": "bookmark"}
-    tap(layout, "options")
-    assert not {"row-preview", "row-forget"} & set(layout.targets)
+    assert saved(layout)["bindings"] == {"L": "bookmark"}
+    tap(layout, "done")
+    tap(layout, "more")
+    draw(layout)
+    assert "row-try" in layout.targets and not {"row-pair", "row-forget"} & set(layout.targets)
     layout._goto("scan")
     draw(layout)
     assert layout.page == "home"
@@ -209,28 +225,3 @@ class TestControllersUI(OpenpilotTestCase):
     layout.testing = ""
     draw(layout)
     pop.assert_called_once()
-
-  def test_signal_preset_is_opt_in_and_preserves_other_assignments(self, layout):
-    params = layout.params
-    params["ControllerConfig"] = {"profiles": {PAD: {"profile": "zero2", "bindings": {"Y": "bookmark"},
-                                                    "learned": {"key:309": "R"}}}}
-    tap(layout, "row-" + PAD)
-    tap(layout, "options")
-    tap(layout, "turn_signals")
-    assert layout.bindings == {"Y": "bookmark"}
-    tap(layout, "back")
-    assert params["ControllerConfig"]["profiles"][PAD]["bindings"] == {"Y": "bookmark"}
-    tap(layout, "turn_signals")
-    tap(layout, "apply")
-    entry = params["ControllerConfig"]["profiles"][PAD]
-    assert entry["bindings"] == {"Y": "bookmark", "L": "signal_left", "R": "signal_right", "B": "signal_cancel"}
-    assert entry["learned"] == {"key:309": "R"}
-
-  def test_individual_signal_assignment_requires_confirmation(self, layout):
-    tap(layout, "row-" + PAD)
-    tap(layout, "row-zero2")
-    tap(layout, "key-R")
-    layout._assign("signal_right")
-    assert layout.page == "turn_signals" and not layout.bindings
-    tap(layout, "apply")
-    assert layout.bindings == {"R": "signal_right"}

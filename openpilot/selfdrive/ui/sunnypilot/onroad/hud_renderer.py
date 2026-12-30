@@ -8,6 +8,7 @@ import raylib_nb as rl
 
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from openpilot.selfdrive.ui.sunnypilot.controller_icon import ASPECT, draw_controller_icon
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer, DeveloperUiState, get_bottom_dev_ui_offset
 from openpilot.selfdrive.ui.sunnypilot.onroad.road_name import RoadNameRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.rocket_fuel import RocketFuel
@@ -179,8 +180,20 @@ class HudRendererSP(HudRenderer):
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     self.speed_renderer.render(rect)
 
+  @staticmethod
+  def _draw_controller(rect: rl.Rectangle) -> None:
+    if ui_state.controller_state == "hidden":
+      return
+    # Centered under the MAX box.
+    width, pad = 76, 14
+    x = rect.x + 60 + (UI_CONFIG.set_speed_width_imperial - width) / 2
+    y = rect.y + 45 + UI_CONFIG.set_speed_height + 20 + pad
+    rl.draw_rectangle_rounded(rl.Rectangle(x - pad, y - pad, width + 2 * pad, width * ASPECT + 2 * pad), 0.5, 10, COLORS.BLACK_TRANSLUCENT)
+    draw_controller_icon(x, y, width)
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
+    self._draw_controller(rect)
 
     if ui_state.torque_bar:
       torque_rect = rect

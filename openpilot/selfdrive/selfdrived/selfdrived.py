@@ -164,7 +164,7 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = self._personality_param = get_sanitize_int_param(
+    self.personality = self._personality_param = self._shown_personality = get_sanitize_int_param(
       "LongitudinalPersonality",
       min(log.LongitudinalPersonality.schema.enumerants.values()),
       max(log.LongitudinalPersonality.schema.enumerants.values()),
@@ -604,6 +604,9 @@ class SelfdriveD:
       if personality != self.personality:
         self.personality = personality
         self.params.put('LongitudinalPersonality', personality)
+      # Also covers changes made outside this process, such as a controller button.
+      if personality != self._shown_personality:
+        self._shown_personality = personality
         self.events.add(EventName.personalityChanged)
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
